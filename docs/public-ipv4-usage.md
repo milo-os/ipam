@@ -51,8 +51,8 @@ billed. This is always in the customer's favour.
 | The emitter is down, on every replica | For each address released during the outage, every window since the last one emitted. An address released 11 hours into a 12-hour outage loses all 11 hours. Addresses still held when it recovers lose nothing. |
 | Down for more than 24 hours | As above, and windows more than 24 hours old are skipped for every address. |
 
-At $0.005 an hour, an address released during a 12-hour outage loses at most
-6 cents. The outage itself shows as
+The loss is bounded by the length of the outage: one address released during
+a 12-hour outage loses at most 12 address-hours. The outage itself shows as
 `ipam_usage_emitted_through_timestamp_seconds` falling behind the clock.
 
 Billing this time exactly needs a record of each release, written in the
