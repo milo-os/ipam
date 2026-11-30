@@ -1,0 +1,22 @@
+# Scrapes the usage emitter (the usage-emission component), which has no
+# Service: nothing calls it. Where the emitter isn't deployed this selects
+# no pods.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ipam-usage-emitter
+  namespace: ipam-system
+  labels:
+    app.kubernetes.io/name: ipam
+    app.kubernetes.io/component: usage-emitter
+spec:
+  selector:
+    matchLabels:
+      app: ipam-usage-emitter
+  namespaceSelector:
+    matchNames:
+      - ipam-system
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s

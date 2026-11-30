@@ -439,6 +439,10 @@ func init() {
 		RetentionSweepLastSuccess,
 		RetentionSweepInterval,
 		RetentionSweepEnforcing,
+		UsageEvents,
+		UsagePassErrors,
+		UsageWindowsSkipped,
+		UsageEmittedThrough,
 	)
 	legacyregistry.CustomMustRegister(poolGauges)
 	initRetentionSeries()

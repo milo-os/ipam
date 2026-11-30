@@ -5,6 +5,7 @@ namespace: ipam-system
 
 resources:
   - servicemonitor.yaml
+  - podmonitor-usage-emitter.yaml
   # PrometheusRule with IPAM SLO alerts. Replaces the previous top-level
   # prometheusrule.yaml (which referenced a non-existent metric) and consolidates
   # all alert rules under alerts/.
