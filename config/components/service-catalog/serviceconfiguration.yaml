@@ -25,6 +25,8 @@ spec:
   quota:
     limits:
       - name: ipclaims-per-project
+        displayName: IP claims
+        description: Maximum number of IP claims that can be held within a project.
         metric: ipam.miloapis.com/ipclaims
         consumerType:
           apiGroup: resourcemanager.miloapis.com
@@ -33,6 +35,8 @@ spec:
         defaultLimit: 100
         maxLimit: 10000
       - name: ippools-per-project
+        displayName: IP pools
+        description: Maximum number of IP pools that can be created within a project.
         metric: ipam.miloapis.com/ippools
         consumerType:
           apiGroup: resourcemanager.miloapis.com
