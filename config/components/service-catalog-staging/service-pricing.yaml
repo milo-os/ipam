@@ -21,3 +21,41 @@ spec:
   amount: "0"
   pricingUnit: IP
   serviceRef: ipam.miloapis.com
+---
+# Public IPv4 by the hour held, for pay-as-you-go. IPAM emits the meter in
+# address-seconds (docs/public-ipv4-usage.md); this prices it per address
+# per hour. $0.005 per address-hour is the pay-as-you-go price we plan to
+# charge for public IPv4. This is staging's pricing; production gets its own.
+#
+# Its tax code is the Q4 2026 service catalog's for IPv4 space (TX-IP), taxed
+# at the customer's location. The catalog lists IPv4 only as a committed
+# monthly product (IP-V4, above) and has no SKU for IPv4 by the hour, so this
+# carries none until finance adds one.
+#
+# Billing refuses a usage pricing whose meter doesn't exist, and this is
+# applied together with the ServiceConfiguration that declares the meter. So
+# it can only be released after the meter is already on staging: in the same
+# release the pricing is refused and the meter never gets created.
+#
+# It charges nothing until an Offer lists it.
+apiVersion: billing.miloapis.com/v1alpha1
+kind: ServicePricing
+metadata:
+  name: public-ipv4-address-hours-v1
+  namespace: milo-system
+spec:
+  displayName: "Public IPv4 address"
+  description: "IPv4 address allocation: each public IPv4 address a project holds, for every hour it is held."
+  notes: "Rate: $0.005 per address-hour, the planned pay-as-you-go price for public IPv4 (milo-os/billing#293 tracks the work, it does not set the rate). Staging pricing. Tax code from the Q4 2026 service catalog's IPv4 row (TX-IP, customer location). The catalog has no SKU for IPv4 by the hour."
+  chargeType: Usage
+  serviceRef: ipam.miloapis.com
+  currency: USD
+  metric: ipam.miloapis.com/public-ipv4/address-seconds
+  pricingUnit: ip-hour
+  unitConversion:
+    meterUnitsPerPricingUnit: "3600"
+    description: Addresses are metered in address-seconds and priced per address-hour; 1 hour = 3600 seconds.
+  rates:
+    - flat: "0.005"
+  tax:
+    code: txcd_10101000
