@@ -31,8 +31,11 @@ patches:
         path: /spec/quota/limits/-
         value:
           name: public-ipv4claims-per-project
-          displayName: Public IPv4 addresses
-          description: Maximum number of public IPv4 addresses that can be held within a project.
+          displayName: Public IPv4 claims
+          description: >-
+            Maximum number of public IPv4 claims that can be held within a
+            project. A claim holds one address or one prefix, and counts once
+            either way.
           metric: ipam.miloapis.com/public-ipv4claims
           consumerType:
             apiGroup: resourcemanager.miloapis.com
