@@ -21,3 +21,34 @@ spec:
   amount: "0"
   pricingUnit: IP
   serviceRef: ipam.miloapis.com
+---
+# Public IPv4 by the hour held, for pay-as-you-go. IPAM emits the meter in
+# address-seconds (docs/public-ipv4-usage.md); this prices it per address
+# per hour. The rate is the one proposed on milo-os/billing#293 and isn't
+# final: staging uses it to prove the meter reaches an invoice.
+#
+# Billing refuses a usage pricing whose meter doesn't exist, and this is
+# applied together with the ServiceConfiguration that declares the meter. So
+# it can only be released after the meter is already on staging: in the same
+# release the pricing is refused and the meter never gets created.
+#
+# It charges nothing until an Offer lists it.
+apiVersion: billing.miloapis.com/v1alpha1
+kind: ServicePricing
+metadata:
+  name: public-ipv4-address-hours-v1
+  namespace: milo-system
+spec:
+  displayName: "Public IPv4 address"
+  description: "Each public IPv4 address a project holds, for every hour it is held."
+  notes: "Rate proposed on milo-os/billing#293, not confirmed by finance. No tax code yet."
+  chargeType: Usage
+  serviceRef: ipam.miloapis.com
+  currency: USD
+  metric: ipam.miloapis.com/public-ipv4/address-seconds
+  pricingUnit: ip-hour
+  unitConversion:
+    meterUnitsPerPricingUnit: "3600"
+    description: Addresses are metered in address-seconds and priced per address-hour; 1 hour = 3600 seconds.
+  rates:
+    - flat: "0.005"
