@@ -24,8 +24,12 @@ spec:
 ---
 # Public IPv4 by the hour held, for pay-as-you-go. IPAM emits the meter in
 # address-seconds (docs/public-ipv4-usage.md); this prices it per address
-# per hour. The rate is the one proposed on milo-os/billing#293 and isn't
-# final: staging uses it to prove the meter reaches an invoice.
+# per hour, at the rate set on milo-os/billing#293.
+#
+# Its tax code is the Q4 2026 service catalog's for IPv4 space (TX-IP), taxed
+# at the customer's location. The catalog lists IPv4 only as a committed
+# monthly product (IP-V4, above) and has no SKU for IPv4 by the hour, so this
+# carries none until finance adds one.
 #
 # Billing refuses a usage pricing whose meter doesn't exist, and this is
 # applied together with the ServiceConfiguration that declares the meter. So
@@ -40,8 +44,8 @@ metadata:
   namespace: milo-system
 spec:
   displayName: "Public IPv4 address"
-  description: "Each public IPv4 address a project holds, for every hour it is held."
-  notes: "Rate proposed on milo-os/billing#293, not confirmed by finance. No tax code yet."
+  description: "IPv4 address allocation: each public IPv4 address a project holds, for every hour it is held."
+  notes: "Rate from milo-os/billing#293. Tax code from the Q4 2026 service catalog's IPv4 row (TX-IP, customer location). The catalog has no SKU for IPv4 by the hour."
   chargeType: Usage
   serviceRef: ipam.miloapis.com
   currency: USD
@@ -52,3 +56,5 @@ spec:
     description: Addresses are metered in address-seconds and priced per address-hour; 1 hour = 3600 seconds.
   rates:
     - flat: "0.005"
+  tax:
+    code: txcd_10101000
