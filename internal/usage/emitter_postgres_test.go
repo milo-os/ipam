@@ -121,6 +121,22 @@ func seed(t *testing.T, db *pgxpool.Pool, h held) {
 	}
 }
 
+// activate records emission as switched on long ago, with every window before
+// the one that has just closed already emitted.
+func activate(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	activateAt(t, db, windowStart, windowStart.Add(-365*24*time.Hour))
+}
+
+func activateAt(t *testing.T, db *pgxpool.Pool, through, activeFrom time.Time) {
+	t.Helper()
+	if _, err := db.Exec(context.Background(),
+		`INSERT INTO ipam_usage_watermarks (meter, emitted_through, active_from) VALUES ($1, $2, $3)`,
+		PublicIPv4AddressSeconds, through, activeFrom); err != nil {
+		t.Fatalf("seed watermark: %v", err)
+	}
+}
+
 func watermark(t *testing.T, db *pgxpool.Pool) time.Time {
 	t.Helper()
 	var at time.Time
@@ -142,6 +158,7 @@ func quantities(events []emission.UsageEvent) map[string]int64 {
 func TestPassBillsOnlyPublicIPv4HeldByAClaim(t *testing.T) {
 	db := testdb.Pool(t)
 	seedPool(t, db)
+	activate(t, db)
 
 	seed(t, db, held{name: "whole-window", rowScope: str("Public")})
 	seed(t, db, held{name: "part-window", rowScope: str("Public"), since: windowEnd.Add(-100 * time.Second)})
@@ -197,9 +214,90 @@ func TestPassBillsOnlyPublicIPv4HeldByAClaim(t *testing.T) {
 	}
 }
 
+// Emission switched on 90 seconds into a window must bill nothing from before
+// that instant: not the window that had just closed, and not the first 90
+// seconds of the one that was open.
+func TestFirstPassActivatesAndBillsNothingEarlier(t *testing.T) {
+	db := testdb.Pool(t)
+	seedPool(t, db)
+	seed(t, db, held{name: "long-held", rowScope: str("Public")})
+
+	rec := &fakeRecorder{}
+	res, err := newTestEmitter(db, rec, clock).Pass(context.Background())
+	if err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	if res.Windows != 0 || len(rec.events) != 0 {
+		t.Fatalf("the activating pass billed usage from before it: %+v, %d events", res, len(rec.events))
+	}
+	if got := watermark(t, db); !got.Equal(windowEnd) {
+		t.Fatalf("watermark is %s, want %s: the window closed before activation must not be emitted later", got, windowEnd)
+	}
+
+	// A pass later in the same window still has nothing to emit.
+	if _, err := newTestEmitter(db, rec, clock.Add(time.Minute)).Pass(context.Background()); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if len(rec.events) != 0 {
+		t.Fatalf("billed %d events before the first window after activation closed", len(rec.events))
+	}
+
+	// Once the window that was open at activation closes, it is billed from
+	// the activation only, and the next window in full.
+	if _, err := newTestEmitter(db, rec, clock.Add(2*Window)).Pass(context.Background()); err != nil {
+		t.Fatalf("pass after two windows: %v", err)
+	}
+	if len(rec.events) != 2 {
+		t.Fatalf("want two windows billed, got %d events", len(rec.events))
+	}
+	if want := int64((Window - 90*time.Second) / time.Second); rec.events[0].Quantity != want {
+		t.Errorf("the window open at activation billed %d seconds, want %d", rec.events[0].Quantity, want)
+	}
+	if rec.events[0].OccurredAt.Before(clock) {
+		t.Errorf("an event is stamped %s, before activation at %s", rec.events[0].OccurredAt, clock)
+	}
+	if rec.events[1].Quantity != int64(Window/time.Second) {
+		t.Errorf("the next window billed %d seconds, want all of it", rec.events[1].Quantity)
+	}
+}
+
+// An address released while the emitter was down is not in the catch-up read,
+// so none of its unreported windows are billed. This pins the documented
+// behaviour (see the package comment); it is a known under-billing.
+func TestCatchUpDoesNotBillAddressesReleasedDuringAnOutage(t *testing.T) {
+	db := testdb.Pool(t)
+	seedPool(t, db)
+	activate(t, db)
+	seed(t, db, held{name: "kept", rowScope: str("Public")})
+	seed(t, db, held{name: "released", rowScope: str("Public")})
+
+	// The emitter is down for an hour, and the address is released in it.
+	if _, err := db.Exec(context.Background(),
+		`DELETE FROM ipam_cidr_allocations WHERE allocation_key = 'alloc-released'`); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+
+	rec := &fakeRecorder{}
+	res, err := newTestEmitter(db, rec, clock.Add(time.Hour)).Pass(context.Background())
+	if err != nil {
+		t.Fatalf("catch-up pass: %v", err)
+	}
+	if res.Windows != 13 {
+		t.Fatalf("want 13 windows caught up, got %+v", res)
+	}
+	got := quantities(rec.events)
+	if got["kept"] != 13*300 {
+		t.Errorf("kept address billed %d address-seconds, want %d", got["kept"], 13*300)
+	}
+	if q, ok := got["released"]; ok {
+		t.Errorf("released address billed %d address-seconds; catch-up has no record of it", q)
+	}
+}
+
 func TestPassEmitsEachWindowOnce(t *testing.T) {
 	db := testdb.Pool(t)
 	seedPool(t, db)
+	activate(t, db)
 	seed(t, db, held{name: "a", rowScope: str("Public")})
 
 	rec := &fakeRecorder{}
@@ -235,6 +333,7 @@ func TestPassEmitsEachWindowOnce(t *testing.T) {
 func TestPassRetriesAWindowTheCollectorRefused(t *testing.T) {
 	db := testdb.Pool(t)
 	seedPool(t, db)
+	activate(t, db)
 	seed(t, db, held{name: "a", rowScope: str("Public")})
 	seed(t, db, held{name: "b", rowScope: str("Public")})
 
@@ -242,9 +341,8 @@ func TestPassRetriesAWindowTheCollectorRefused(t *testing.T) {
 	if _, err := newTestEmitter(db, failing, clock).Pass(context.Background()); err == nil {
 		t.Fatal("want the pass to fail when the collector refuses an event")
 	}
-	var n int
-	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM ipam_usage_watermarks`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("a failed window moved the watermark (%d rows, err %v)", n, err)
+	if got := watermark(t, db); !got.Equal(windowStart) {
+		t.Fatalf("a failed window moved the watermark to %s", got)
 	}
 
 	rec := &fakeRecorder{}
@@ -268,11 +366,7 @@ func TestPassGivesUpOnWindowsTooFarBehind(t *testing.T) {
 	seed(t, db, held{name: "a", rowScope: str("Public"), since: windowEnd.Add(-90 * 24 * time.Hour)})
 
 	behind := windowEnd.Add(-48 * time.Hour)
-	if _, err := db.Exec(context.Background(),
-		`INSERT INTO ipam_usage_watermarks (meter, emitted_through) VALUES ($1, $2)`,
-		PublicIPv4AddressSeconds, behind); err != nil {
-		t.Fatalf("seed watermark: %v", err)
-	}
+	activateAt(t, db, behind, behind.Add(-time.Hour))
 
 	rec := &fakeRecorder{}
 	res, err := newTestEmitter(db, rec, clock).Pass(context.Background())
@@ -290,6 +384,7 @@ func TestPassGivesUpOnWindowsTooFarBehind(t *testing.T) {
 func TestPassLeavesTheWindowToTheReplicaHoldingTheLock(t *testing.T) {
 	db := testdb.Pool(t)
 	seedPool(t, db)
+	activate(t, db)
 	seed(t, db, held{name: "a", rowScope: str("Public")})
 
 	ctx := context.Background()

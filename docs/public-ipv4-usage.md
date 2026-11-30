@@ -31,13 +31,32 @@ allocation with the seconds it was held in that window.
 - **No double billing.** `ipam_usage_watermarks` records the last window
   emitted. A window that fails part-way is sent again in full, and each event
   has the same id as before, so billing drops the repeats.
-- **The window an address is released in isn't billed.** The emitter reads
-  what is held after the window closes. That under-bills a release by up to
-  a window, in the customer's favour.
 - **Catching up.** After downtime the emitter sends the windows it missed, up
-  to 24 hours. Older windows are skipped and never billed.
-- **First run.** With no watermark, emission starts at the window that has
-  just closed. Nothing held earlier is billed.
+  to 24 hours, for the addresses still held.
+- **Activation.** The first pass an environment runs records that instant in
+  `ipam_usage_watermarks.active_from` and emits nothing. No event counts time
+  before it. Switching emission on at 12:02 bills from 12:02, not from 12:00
+  or 11:55.
+
+## What is not billed
+
+The emitter reads the addresses held when a pass runs. It keeps no history of
+released addresses, so an address released before the pass that would have
+reported it is missing from that pass, and its unreported time is never
+billed. This is always in the customer's favour.
+
+| Situation | What is lost |
+|---|---|
+| Normal running | The window an address is released in, plus the seconds until the next pass: under 10 minutes of one address per release. |
+| The emitter is down, on every replica | For each address released during the outage, every window since the last one emitted. An address released 11 hours into a 12-hour outage loses all 11 hours. Addresses still held when it recovers lose nothing. |
+| Down for more than 24 hours | As above, and windows more than 24 hours old are skipped for every address. |
+
+At $0.005 an hour, an address released during a 12-hour outage loses at most
+6 cents. The outage itself shows as
+`ipam_usage_emitted_through_timestamp_seconds` falling behind the clock.
+
+Billing this time exactly needs a record of each release, written in the
+transaction that releases the address. That is not built.
 
 ## Turning it on
 

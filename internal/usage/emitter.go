@@ -13,11 +13,28 @@
 // closed, a pass reads the addresses held now and, for each one held before
 // the window closed, records the seconds of the window it was held for.
 //
-// An address released before the pass reads it is not in that read, so the
-// window it was released in is not billed. That under-bills each release by
-// less than a window plus the time to the next pass, always in the
-// customer's favour, and it means no history of released addresses has to be
-// kept.
+// # Activation
+//
+// The first pass an environment ever runs records the instant as the meter's
+// activation and emits nothing. No event counts time before it, so switching
+// emission on never bills what was held before anyone agreed to meter it.
+//
+// # What is not billed
+//
+// A pass reads what is held when it runs. It keeps no history of released
+// addresses, so an address released before the pass that would have reported
+// it is missing from that pass, and its unreported time is never billed:
+//
+//   - In steady state that is the window the address was released in, plus
+//     the seconds until the next pass: under ten minutes of one address.
+//   - After an outage of the emitter it is every window since the last one
+//     emitted, for each address released during the outage. An address held
+//     for the first eleven hours of a twelve-hour outage loses all eleven.
+//   - Windows more than maxCatchUp behind are given up on for every address.
+//
+// The loss is always in the customer's favour and is bounded by the outage,
+// which ipam_usage_emitted_through_timestamp_seconds shows. Billing it exactly
+// needs a record of each release, written in the allocation's transaction.
 //
 // # Exactly once
 //
@@ -165,11 +182,18 @@ func (e *Emitter) Pass(ctx context.Context) (res Result, err error) {
 	}
 	closed := now.UTC().Truncate(Window)
 
-	from, err := e.watermark(ctx, conn)
+	from, activeFrom, err := e.watermark(ctx, conn)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Never emitted: start at the window that has just closed, so nothing
-		// held before emission was switched on is billed.
-		from, err = closed.Add(-Window), nil
+		// Never emitted. Record now as the activation and emit nothing: the
+		// first window billed is the one now open, and only from this instant.
+		if _, err := conn.Exec(ctx,
+			`INSERT INTO ipam_usage_watermarks (meter, emitted_through, active_from) VALUES ($1, $2, $3)`,
+			PublicIPv4AddressSeconds, closed, now.UTC()); err != nil {
+			return res, fmt.Errorf("record the usage activation: %w", err)
+		}
+		klog.InfoS("Usage emission activated; nothing held before now is billed",
+			"meter", PublicIPv4AddressSeconds, "activeFrom", now.UTC())
+		return res, nil
 	}
 	if err != nil {
 		return res, fmt.Errorf("read the usage watermark: %w", err)
@@ -190,14 +214,13 @@ func (e *Emitter) Pass(ctx context.Context) (res Result, err error) {
 		if _, err := conn.Exec(ctx, `SELECT 1`); err != nil {
 			return res, fmt.Errorf("lost the usage lock's session: %w", err)
 		}
-		n, err := e.emitWindow(ctx, conn, start, end)
+		n, err := e.emitWindow(ctx, conn, start, end, activeFrom)
 		res.Events += n
 		if err != nil {
 			return res, fmt.Errorf("emit the window starting %s: %w", start.Format(time.RFC3339), err)
 		}
 		if _, err := conn.Exec(ctx,
-			`INSERT INTO ipam_usage_watermarks (meter, emitted_through) VALUES ($1, $2)
-			 ON CONFLICT (meter) DO UPDATE SET emitted_through = EXCLUDED.emitted_through, updated_at = NOW()`,
+			`UPDATE ipam_usage_watermarks SET emitted_through = $2, updated_at = NOW() WHERE meter = $1`,
 			PublicIPv4AddressSeconds, end); err != nil {
 			return res, fmt.Errorf("record the usage watermark: %w", err)
 		}
@@ -207,12 +230,13 @@ func (e *Emitter) Pass(ctx context.Context) (res Result, err error) {
 	return res, nil
 }
 
-func (e *Emitter) watermark(ctx context.Context, conn *pgxpool.Conn) (time.Time, error) {
-	var t time.Time
-	err := conn.QueryRow(ctx,
-		`SELECT emitted_through FROM ipam_usage_watermarks WHERE meter = $1`,
-		PublicIPv4AddressSeconds).Scan(&t)
-	return t.UTC(), err
+// watermark reads the end of the last window emitted and the instant emission
+// was switched on, or pgx.ErrNoRows when it never has been.
+func (e *Emitter) watermark(ctx context.Context, conn *pgxpool.Conn) (through, activeFrom time.Time, err error) {
+	err = conn.QueryRow(ctx,
+		`SELECT emitted_through, active_from FROM ipam_usage_watermarks WHERE meter = $1`,
+		PublicIPv4AddressSeconds).Scan(&through, &activeFrom)
+	return through.UTC(), activeFrom.UTC(), err
 }
 
 // holding is one public IPv4 allocation bound to a claim.
@@ -257,7 +281,7 @@ SELECT a.id, a.owner_project, o.namespace, o.name,
 // emitWindow records the usage of one window and returns how many events it
 // recorded. It stops at the first event the collector does not take, so the
 // window's watermark is not written and the whole window is emitted again.
-func (e *Emitter) emitWindow(ctx context.Context, conn *pgxpool.Conn, start, end time.Time) (int, error) {
+func (e *Emitter) emitWindow(ctx context.Context, conn *pgxpool.Conn, start, end, activeFrom time.Time) (int, error) {
 	rows, err := conn.Query(ctx, heldQuery, end)
 	if err != nil {
 		return 0, fmt.Errorf("read held addresses: %w", err)
@@ -273,7 +297,7 @@ func (e *Emitter) emitWindow(ctx context.Context, conn *pgxpool.Conn, start, end
 
 	recorded := 0
 	for _, h := range held {
-		ev, ok := eventFor(h, start, end)
+		ev, ok := eventFor(h, start, end, activeFrom)
 		if !ok {
 			continue
 		}
@@ -288,11 +312,15 @@ func (e *Emitter) emitWindow(ctx context.Context, conn *pgxpool.Conn, start, end
 }
 
 // eventFor is the usage event for one holding in the window [start, end), or
-// false when it held nothing for a whole second of it.
-func eventFor(h holding, start, end time.Time) (emission.UsageEvent, bool) {
+// false when it held nothing for a whole second of it. Time before activeFrom,
+// when emission was switched on, is never counted.
+func eventFor(h holding, start, end, activeFrom time.Time) (emission.UsageEvent, bool) {
 	from := start
 	if h.heldFrom.After(from) {
 		from = h.heldFrom
+	}
+	if activeFrom.After(from) {
+		from = activeFrom
 	}
 	seconds := int64(end.Sub(from) / time.Second)
 	if seconds <= 0 {
