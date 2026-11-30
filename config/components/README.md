@@ -14,7 +14,8 @@ and order-insensitive within an overlay (with a few documented exceptions).
 | `k6-performance-tests`   | k6 SA/RBAC + `TestRun` resources for the perf suite                      |
 | `postgres-latency`       | Toxiproxy between IPAM and Postgres so a latency toxic can add round-trip cost (load test only; see `overlays/load-test`) |
 | `service-catalog`        | `Service` + `ServiceConfiguration` registering IPAM (incl. IPClaim quota) on the Milo control plane |
-| `service-catalog-public-ipv4` | `service-catalog` plus a per-project public IPv4 IPClaim limit; needs a Milo and service catalog that honour metric cost conditions |
+| `service-catalog-public-ipv4` | `service-catalog` plus a per-project public IPv4 IPClaim limit and the address-seconds meter public IPv4 is billed on; needs a Milo and service catalog that honour metric cost conditions |
+| `usage-emission`         | Turns on usage emission to the billing collector: sets `USAGE_ENDPOINT`, labels the pods so the collector accepts them, and allows the egress. Needs migration 009 and the meter from `service-catalog-public-ipv4` |
 | `service-catalog-staging` | Staging's IPAM prices: an IPv4 fee per IP that contracts charge, as a billing `ServicePricing`. Enabled on top of the catalog in staging only |
 
 Order matters when:

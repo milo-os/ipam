@@ -25,6 +25,7 @@ import (
 	"k8s.io/klog/v2"
 	openapicommon "k8s.io/kube-openapi/pkg/common"
 
+	"go.miloapis.com/billing/emission"
 	quotaadmission "go.miloapis.com/milo/pkg/quota/admission"
 
 	"go.miloapis.com/ipam/internal/access"
@@ -214,6 +215,10 @@ type IPAMServerOptions struct {
 	// before it frees anything.
 	RetentionSweepMode string
 
+	// UsageEndpoint is the billing collector's CloudEvents URL. Empty, the
+	// default, disables usage emission: nothing is billed from this server.
+	UsageEndpoint string
+
 	// KubeAPIQPS and KubeAPIBurst are the client-side rate limit of each
 	// client built from --kubeconfig. Defaults come from KUBE_API_QPS and
 	// KUBE_API_BURST when set; see clientlimits.go.
@@ -281,6 +286,12 @@ func (o *IPAMServerOptions) AddFlags(fs *pflag.FlagSet) {
 		"What the retention sweeper does with a retained allocation whose lease has run out: "+
 			"enforce (release it) or "+
 			"observe (count it in ipam_retention_releases_total{mode=\"observe\"} and release nothing).")
+
+	fs.StringVar(&o.UsageEndpoint, "usage-endpoint", o.UsageEndpoint,
+		"URL of the billing collector's CloudEvents endpoint, for example "+
+			"http://billing-usage-collector-vector.billing-system.svc.cluster.local:9880/cloudevents. "+
+			"When set, the server emits the usage public IPv4 addresses are billed on. "+
+			"Empty (the default) disables usage emission.")
 
 	fs.Float32Var(&o.KubeAPIQPS, "kube-api-qps", o.KubeAPIQPS,
 		"Requests per second each client built from --kubeconfig may send to it: the quota plugin's "+
@@ -491,6 +502,17 @@ func (o *IPAMServerOptions) Config() (*ipamapiserver.Config, error) {
 		return nil, fmt.Errorf("--retention-sweep-mode: %w", err)
 	}
 
+	// A nil recorder disables emission. It must stay an untyped nil: a nil
+	// *UsageRecorder in the interface would read as set.
+	var usageRecorder emission.Recorder
+	if o.UsageEndpoint != "" {
+		rec, err := emission.NewUsageRecorder(emission.WithEndpoint(o.UsageEndpoint))
+		if err != nil {
+			return nil, fmt.Errorf("--usage-endpoint: %w", err)
+		}
+		usageRecorder = rec
+	}
+
 	return &ipamapiserver.Config{
 		GenericConfig: genericConfig,
 		ExtraConfig: ipamapiserver.ExtraConfig{
@@ -502,6 +524,7 @@ func (o *IPAMServerOptions) Config() (*ipamapiserver.Config, error) {
 			NamespaceChecker:       namespaceChecker,
 			RetentionSweepInterval: o.RetentionSweepInterval,
 			RetentionSweepMode:     sweepMode,
+			UsageRecorder:          usageRecorder,
 		},
 	}, nil
 }
