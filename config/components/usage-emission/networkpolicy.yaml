@@ -1,0 +1,50 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ipam-usage-emitter
+  namespace: ipam-system
+spec:
+  podSelector:
+    matchLabels:
+      app: ipam-usage-emitter
+  policyTypes:
+    - Ingress
+    - Egress
+
+  # Peers are namespaceSelector-only, for the label-transformer reason given
+  # in config/base/networkpolicy.yaml.
+  ingress:
+    # Metrics scrape from the observability namespace. Nothing else calls in.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: telemetry-system
+      ports:
+        - protocol: TCP
+          port: 8080
+
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Postgres in-namespace.
+    - to:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 5432
+    # The billing collector.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: billing-system
+      ports:
+        - protocol: TCP
+          port: 9880
