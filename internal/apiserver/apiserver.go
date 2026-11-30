@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.miloapis.com/billing/emission"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -29,7 +28,6 @@ import (
 	"go.miloapis.com/ipam/internal/registry/ipam/ipclaim"
 	"go.miloapis.com/ipam/internal/registry/ipam/ipclass"
 	"go.miloapis.com/ipam/internal/registry/ipam/ippool"
-	"go.miloapis.com/ipam/internal/usage"
 	"go.miloapis.com/ipam/pkg/apis/ipam/install"
 	"go.miloapis.com/ipam/pkg/apis/ipam/v1alpha1"
 )
@@ -89,9 +87,6 @@ type ExtraConfig struct {
 	// RetentionSweepMode is whether the sweeper releases what is due or only
 	// counts it.
 	RetentionSweepMode allocator.SweepMode
-	// UsageRecorder takes the usage events IPAM is billed on. nil disables
-	// usage emission.
-	UsageRecorder emission.Recorder
 }
 
 // Config combines generic and IPAM-specific configuration.
@@ -246,10 +241,6 @@ func (c completedConfig) New() (*IPAMServer, error) {
 		return nil, err
 	}
 
-	if err := s.addUsageEmitter(c.ExtraConfig); err != nil {
-		return nil, err
-	}
-
 	klog.Info("IPAM server initialized successfully")
 	return s, nil
 }
@@ -274,21 +265,6 @@ func (s *IPAMServer) addRetentionSweeper(cfg *ExtraConfig) error {
 	interval := cfg.RetentionSweepInterval
 	return s.GenericAPIServer.AddPostStartHook("ipam-retention-sweeper", func(hookCtx genericapiserver.PostStartHookContext) error {
 		go sweeper.Run(hookCtx.Context, interval)
-		return nil
-	})
-}
-
-// addUsageEmitter runs the usage emitter in this process, from a post-start
-// hook, like the retention sweeper: every replica runs the loop and a Postgres
-// advisory lock gives each pass to one of them (see usage.Emitter).
-func (s *IPAMServer) addUsageEmitter(cfg *ExtraConfig) error {
-	if cfg.UsageRecorder == nil {
-		klog.InfoS("Usage emission disabled")
-		return nil
-	}
-	emitter := usage.NewEmitter(cfg.AllocatorPool, cfg.UsageRecorder)
-	return s.GenericAPIServer.AddPostStartHook("ipam-usage-emitter", func(hookCtx genericapiserver.PostStartHookContext) error {
-		go emitter.Run(hookCtx.Context)
 		return nil
 	})
 }

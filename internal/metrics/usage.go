@@ -42,14 +42,15 @@ var UsageWindowsSkipped = metrics.NewCounter(
 	},
 )
 
-// UsageEmittedThrough is the end of the last window this replica emitted, as
-// Unix seconds. It is zero on a replica that has not held the lock, so alert
-// on the newest value across replicas falling behind the clock.
+// UsageEmittedThrough is the end of the last window this process emitted, as
+// Unix seconds. It is zero until the emitter's first pass that emits, and in
+// the apiserver, which never emits. Alert on the newest value falling behind
+// the clock.
 var UsageEmittedThrough = metrics.NewGauge(
 	&metrics.GaugeOpts{
 		Namespace:      "ipam",
 		Name:           "usage_emitted_through_timestamp_seconds",
-		Help:           "End of the last usage window emitted by this replica, as Unix seconds",
+		Help:           "End of the last usage window emitted by this process, as Unix seconds",
 		StabilityLevel: metrics.ALPHA,
 	},
 )

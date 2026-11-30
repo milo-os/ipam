@@ -1,50 +1,27 @@
-# Turns on usage emission: the apiserver sends the usage public IPv4 addresses
-# are billed on to the billing collector (internal/usage).
+# Turns on usage emission: runs the usage emitter, the process that sends the
+# usage public IPv4 addresses are billed on to the billing collector
+# (`ipam usage-emitter`, internal/usage).
+#
+# It is a Deployment of its own. The apiserver is not touched: its pods get
+# neither the collector's admission label nor a way out to it.
 #
 # Enable it only where the collector runs and the meter is declared, which is
-# the service-catalog-public-ipv4 component. Emission starts at the window
-# that has just closed; nothing held before is billed. Whether a project is
-# charged for what is emitted is billing's decision: with no price on the
-# meter, the usage is recorded and costs nothing.
+# the service-catalog-public-ipv4 component. The emitter's first pass marks
+# where billing starts and emits nothing; nothing held before is billed.
+# Whether a project is charged for what is emitted is billing's decision: with
+# no price on the meter, the usage is recorded and costs nothing.
+#
+# The emitter reads POSTGRES_DSN from the postgres-credentials Secret, as the
+# apiserver does. An environment that connects another way patches the
+# emitter's env as it patches the apiserver's, and lets the emitter's pods
+# (app: ipam-usage-emitter) reach its database.
 #
 # The endpoint is the collector's in-cluster Service. An environment whose
 # collector is somewhere else patches USAGE_ENDPOINT and the egress rule.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
-patches:
-  - target:
-      kind: Deployment
-      name: ipam-apiserver
-    patch: |-
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: ipam-apiserver
-        namespace: ipam-system
-      spec:
-        template:
-          metadata:
-            labels:
-              # The collector's NetworkPolicy admits only pods with this label.
-              billing.miloapis.com/emits-usage: "true"
-          spec:
-            containers:
-              - name: apiserver
-                env:
-                  - name: USAGE_ENDPOINT
-                    value: http://billing-usage-collector-vector.billing-system.svc.cluster.local:9880/cloudevents
-  - target:
-      kind: NetworkPolicy
-      name: ipam-apiserver
-    patch: |-
-      - op: add
-        path: /spec/egress/-
-        value:
-          to:
-            - namespaceSelector:
-                matchLabels:
-                  kubernetes.io/metadata.name: billing-system
-          ports:
-            - protocol: TCP
-              port: 9880
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - networkpolicy.yaml

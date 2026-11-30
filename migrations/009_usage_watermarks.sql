@@ -2,7 +2,7 @@
 --
 -- WHY
 --
--- The apiserver emits public IPv4 usage in fixed windows (internal/usage).
+-- The usage emitter sends public IPv4 usage in fixed windows (internal/usage).
 -- Each pass emits the windows that have closed since the last one, so it has
 -- to know where the last one stopped: without that, a restart would either
 -- skip the windows it was down for or emit from an arbitrary start.

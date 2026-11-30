@@ -4,8 +4,11 @@
 // each second it holds a public IPv4 address through a bound IPClaim. Quota
 // already counts those claims, but as a gauge, and a gauge bills as its latest
 // value: it cannot tell an address held for ten minutes from one held all
-// month. So the apiserver measures the time itself and emits it as a delta
-// that billing sums.
+// month. So IPAM measures the time itself and emits it as a delta that
+// billing sums.
+//
+// The emitter runs as its own process, `ipam usage-emitter`, not in the
+// apiserver. It reads the database and needs nothing else from IPAM.
 //
 // # Windows
 //
@@ -38,8 +41,9 @@
 //
 // # Exactly once
 //
-// Every replica runs the loop and a Postgres advisory lock gives each pass to
-// one of them. A watermark row records the last window emitted and is written
+// One replica is enough. If more than one runs, during a rollout or by
+// mistake, a Postgres advisory lock gives each pass to one of them. A
+// watermark row records the last window emitted and is written
 // after the window's events. A pass that fails part-way emits its window
 // again, and each event's id is derived from its allocation and window, so
 // billing drops the repeats.
@@ -136,13 +140,13 @@ func (e *Emitter) Run(ctx context.Context) {
 	}
 }
 
-// safePass runs one pass and keeps a panic in it from taking the apiserver
-// down: usage that cannot be emitted is a billing problem, not a serving one.
+// safePass runs one pass and keeps a panic in it from ending the loop: the
+// next pass retries the same window, which a restart would do no sooner.
 func (e *Emitter) safePass(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
 			metrics.UsagePassErrors.Inc()
-			klog.ErrorS(fmt.Errorf("%v", r), "Usage emission pass panicked; the apiserver carries on and the next pass retries")
+			klog.ErrorS(fmt.Errorf("%v", r), "Usage emission pass panicked; the next pass retries from the same window")
 		}
 	}()
 	passCtx, cancel := context.WithTimeout(ctx, Window)

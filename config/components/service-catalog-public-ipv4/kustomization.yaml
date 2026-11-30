@@ -7,8 +7,8 @@
 #
 # It also declares the meter public IPv4 is billed on: address-seconds, summed,
 # one second for each second a project holds one public IPv4 address. The
-# apiserver emits it when --usage-endpoint is set (internal/usage). The quota
-# metric above it is a gauge, which bills as the latest count and so cannot
+# usage emitter sends it (`ipam usage-emitter`, the usage-emission component).
+# The quota metric above it is a gauge, which bills as the latest count and so cannot
 # tell an address held for ten minutes from one held all month.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component

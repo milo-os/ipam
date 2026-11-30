@@ -132,10 +132,6 @@ spec:
             # them and releases none (milo-os/ipam#107).
             - --retention-sweep-interval=$(RETENTION_SWEEP_INTERVAL)
             - --retention-sweep-mode=$(RETENTION_SWEEP_MODE)
-            # Usage emission for billing. Off by default: an empty
-            # USAGE_ENDPOINT emits nothing. The usage-emission component sets
-            # it to the billing collector and opens the way to it.
-            - --usage-endpoint=$(USAGE_ENDPOINT)
             # Distributed tracing. Off by default: an empty TRACING_CONFIG_FILE
             # is treated as "no tracing". Composing the tracing component sets
             # this env var to the mounted config path and turns export on.
@@ -188,10 +184,6 @@ spec:
             # ipam_retention_releases_total{mode="observe"} and frees nothing.
             - name: RETENTION_SWEEP_MODE
               value: "enforce"
-            # Empty disables usage emission; the usage-emission component
-            # overrides this with the billing collector's endpoint.
-            - name: USAGE_ENDPOINT
-              value: ""
             # Empty disables tracing; the tracing component overrides this with
             # the mounted config path.
             - name: TRACING_CONFIG_FILE
