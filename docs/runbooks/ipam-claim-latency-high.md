@@ -17,6 +17,11 @@ latency does not skew the tail: `success` is a block allocated by search, and
 pool resolution and the search. To tell them apart, split the query by
 `result`. If failures dominate, see `ipam-allocation-error-rate-high.md`.
 
+The histogram leaves out the time a create spends in admission, which with
+`--enable-quota` is the wait for Milo to grant its ResourceClaim. A slow quota
+check shows in `apiserver_request_duration_seconds{verb="POST"}` and is covered
+by `ipam-quota-claim-waits.md`, not by this alert.
+
 ## Source signals
 
 - `ipam_allocation_duration_seconds_bucket{result=~"success|reclaimed"}` — primary
