@@ -308,3 +308,69 @@ func exportsPool(t *testing.T, name string) bool {
 	}
 	return false
 }
+
+// allocationDuration returns the sample count and summed seconds
+// ipam_allocation_duration_seconds holds for one result.
+func allocationDuration(t *testing.T, result string) (uint64, float64) {
+	t.Helper()
+	var count uint64
+	var sum float64
+	for _, m := range series(t, "ipam_allocation_duration_seconds") {
+		if label(m, "result") != result {
+			continue
+		}
+		count += m.GetHistogram().GetSampleCount()
+		sum += m.GetHistogram().GetSampleSum()
+	}
+	return count, sum
+}
+
+// Admission is where a quota-enforced create waits for Milo to grant its
+// ResourceClaim. That wait was counted as allocation time, which put the claim
+// latency alert's 500ms target out of reach whenever quota was on.
+func TestAllocationDurationLeavesOutTheTimeSpentInAdmission(t *testing.T) {
+	r, _ := newPostgresREST(t)
+	ctx := claimCtx(testProject)
+
+	const admissionWait = 500 * time.Millisecond
+	slow := func(err error) runtimeValidate {
+		return func(context.Context, runtime.Object) error {
+			time.Sleep(admissionWait)
+			return err
+		}
+	}
+	named := func(name string) *ipam.IPClaim {
+		c := newClassClaim()
+		c.Name = name
+		return c
+	}
+
+	tests := []struct {
+		name     string
+		claim    *ipam.IPClaim
+		validate runtimeValidate
+		result   string
+		wantErr  bool
+	}{
+		{"admitted", named("slow-admit"), slow(nil), "success", false},
+		{"refused", named("slow-refuse"),
+			slow(apierrors.NewForbidden(v1alpha1.Resource("ipclaims"), "slow-refuse", errors.New("quota exceeded"))), "error", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			countBefore, sumBefore := allocationDuration(t, tc.result)
+			_, err := r.Create(ctx, tc.claim, tc.validate, &metav1.CreateOptions{})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Create error = %v, wantErr %v", err, tc.wantErr)
+			}
+			countAfter, sumAfter := allocationDuration(t, tc.result)
+
+			if got := countAfter - countBefore; got != 1 {
+				t.Fatalf("recorded %d %q samples, want 1", got, tc.result)
+			}
+			if got := sumAfter - sumBefore; got >= admissionWait.Seconds() {
+				t.Errorf("recorded %.3fs for a create whose admission alone took %s", got, admissionWait)
+			}
+		})
+	}
+}

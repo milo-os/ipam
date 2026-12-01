@@ -269,9 +269,14 @@ func (r *AllocatingREST) create(ctx context.Context, claim *ipam.IPClaim, create
 
 	metrics.AllocationAttempts.WithLabelValues("ipclaim", ipFamily, project, org).Inc()
 	allocStart := time.Now()
+	// Time spent in admission is another service's: with quota on, validation
+	// waits for Milo to grant a ResourceClaim. It shows in
+	// apiserver_request_duration_seconds and in the quota plugin's own wait
+	// histogram, and is left out here so this one measures IPAM's work.
+	var admissionWait time.Duration
 	result := "error"
 	defer func() {
-		metrics.ObserveAllocationDuration("ipclaim", result, ipFamily, project, org, allocStart)
+		metrics.ObserveAllocationDuration("ipclaim", result, ipFamily, project, org, allocStart.Add(admissionWait))
 	}()
 	// fail records err under the reason failureReason gives it and returns it.
 	// label is reasonInternal or reasonTxError for a step whose own failure is
@@ -350,7 +355,10 @@ func (r *AllocatingREST) create(ctx context.Context, claim *ipam.IPClaim, create
 	span.SetAttributes(attribute.String(tracing.AttrClaimIPFamily, ipFamily))
 
 	if createValidation != nil {
-		if err := createValidation(ctx, claim.DeepCopyObject()); err != nil {
+		admissionStart := time.Now()
+		err := createValidation(ctx, claim.DeepCopyObject())
+		admissionWait = time.Since(admissionStart)
+		if err != nil {
 			return nil, fail(err, reasonInternal)
 		}
 	}

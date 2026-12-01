@@ -585,8 +585,10 @@ func ObservePgxpoolStat(stat PgxpoolStatLike) {
 	PgxpoolMaxConnections.Set(float64(stat.MaxConns()))
 }
 
-// ObserveAllocationDuration records an end-to-end allocation latency sample
-// against (resource, result, ipFamily, project, org). Intended for use as
+// ObserveAllocationDuration records an allocation latency sample against
+// (resource, result, ipFamily, project, org): the time from start to now. The
+// claim registry moves start forward by the time it spent in admission, so a
+// wait for Milo quota is not counted. Intended for use as
 //
 //	start := time.Now()
 //	defer func() {
