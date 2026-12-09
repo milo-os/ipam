@@ -105,6 +105,29 @@ func TestDatumRestConfigUsesSDKToken(t *testing.T) {
 	if ns != "default" {
 		t.Errorf("namespace = %q, want default", ns)
 	}
+	if cfg.UserAgent != userAgent() {
+		t.Errorf("UserAgent = %q, want %q", cfg.UserAgent, userAgent())
+	}
+}
+
+func TestUserAgent(t *testing.T) {
+	orig := pluginVersion
+	t.Cleanup(func() { pluginVersion = orig })
+
+	cases := map[string]string{
+		"0.8.2":              "0.8.2",
+		"0.8.2-rc.1+abc_def": "0.8.2-rc.1+abc_def",
+		"0.8.2 (dirty)/x":    "0.8.2dirtyx",
+		"":                   "dev",
+		" / ":                "dev",
+	}
+	for version, want := range cases {
+		pluginVersion = version
+		wantUA := "datumctl-ipam/" + want + " (" + runtime.GOOS + "/" + runtime.GOARCH + ")"
+		if got := userAgent(); got != wantUA {
+			t.Errorf("userAgent() with version %q = %q, want %q", version, got, wantUA)
+		}
+	}
 }
 
 func TestDatumRestConfigRequiresUsableEnv(t *testing.T) {
