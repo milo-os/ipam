@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 
 	"go.datum.net/datumctl/plugin"
@@ -198,8 +199,30 @@ func kubeconfigRestConfig(kubeconfigFlag string) (*rest.Config, string, error) {
 	return cfg, ns, nil
 }
 
+// userAgent identifies the plugin to the Datum API as
+// "datumctl-ipam/<version> (<os>/<arch>)". The Activity service attributes a
+// request to the CLI only when the first product token is "datumctl" or
+// "datumctl-<plugin>", so the binary's own name (milo-ipam) must not lead.
 func userAgent() string {
-	return fmt.Sprintf("milo-ipam/%s", pluginVersion)
+	return fmt.Sprintf("datumctl-%s/%s (%s/%s)",
+		pluginName, userAgentVersion(pluginVersion), runtime.GOOS, runtime.GOARCH)
+}
+
+// userAgentVersion reduces a build version to characters that are safe in a
+// User-Agent product token, falling back to "dev" when nothing is left.
+func userAgentVersion(v string) string {
+	v = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '+', r == '-':
+			return r
+		}
+		return -1
+	}, v)
+	if v == "" {
+		return "dev"
+	}
+	return v
 }
 
 // newClientset builds the generated IPAM clientset from a rest.Config.
