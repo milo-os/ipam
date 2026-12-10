@@ -60,7 +60,7 @@ patches:
         path: /spec/metrics/-
         value:
           name: ipam.miloapis.com/public-ipv4/address-seconds
-          displayName: Public IPv4 Address Seconds
+          displayName: Public IPv4 Addresses
           description: >-
             Seconds a project held public IPv4 addresses through a bound
             IPClaim. One address held for one hour is 3600.
