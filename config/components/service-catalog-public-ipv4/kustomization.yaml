@@ -62,9 +62,9 @@ patches:
           name: ipam.miloapis.com/public-ipv4/address-seconds
           displayName: Public IPv4 Addresses
           description: >-
-            How long your projects held public IPv4 addresses, added up
-            across every address. Two addresses held for one hour count as
-            two hours.
+            Public IPv4 addresses your projects held, charged per address
+            for every hour it is held. Two addresses held for one hour are
+            two address-hours.
           kind: Delta
           unit: s
       - op: add
