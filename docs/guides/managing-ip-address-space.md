@@ -121,8 +121,8 @@ datumctl ipam pool create us-west \
 ```
 
 `--prefix-length` is the size carved from the parent; `--min-length` /
-`--max-length` bound the prefixes that claims may request from this pool;
-`--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`, or
+`--max-length` bound the prefixes that claims and child pools may take from this
+pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`, or
 `LeastUtilized`).
 
 Use `--visibility platform|consumer|shared` to control who can allocate from the

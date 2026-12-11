@@ -28,6 +28,7 @@ import (
 	"go.miloapis.com/ipam/internal/tracing"
 	"go.miloapis.com/ipam/pkg/apis/ipam"
 	"go.miloapis.com/ipam/pkg/apis/ipam/v1alpha1"
+	"go.miloapis.com/ipam/pkg/ipamerrors"
 )
 
 // IPPoolStatusStorage implements the /status subresource. The standard
@@ -204,18 +205,11 @@ func (r *AllocatingIPPoolREST) Create(ctx context.Context, obj runtime.Object, c
 			span.SetStatus(codes.Error, "duplicate child pool name")
 			return nil, duplicatePoolConflict(pool.Name)
 		}
-		switch {
-		case errors.Is(err, allocator.ErrPoolExhausted):
-			span.SetAttributes(attribute.String(tracing.AttrErrorReason, tracing.ReasonExhausted))
-		case errors.Is(err, allocator.ErrPoolNotFound):
+		if errors.Is(err, allocator.ErrPoolNotFound) && isDryRun(options) {
 			// The parent was deleted after the read above.
-			if isDryRun(options) {
-				return r.dryRunWithoutParent(ctx, pool, parentName)
-			}
-			span.SetAttributes(attribute.String(tracing.AttrErrorReason, tracing.ReasonPoolNotFound))
-		default:
-			span.SetAttributes(attribute.String(tracing.AttrErrorReason, tracing.ReasonTxError))
+			return r.dryRunWithoutParent(ctx, pool, parentName)
 		}
+		span.SetAttributes(attribute.String(tracing.AttrErrorReason, carveSpanReason(err)))
 		span.SetStatus(codes.Error, err.Error())
 		return nil, mapAllocationError(err)
 	}
@@ -282,7 +276,7 @@ func (r *AllocatingIPPoolREST) dryRunWithoutParent(ctx context.Context, pool *ip
 			Type:               conditionAllocated,
 			Status:             metav1.ConditionFalse,
 			Reason:             reasonParentNotFound,
-			Message:            fmt.Sprintf("parent IPPool %q not found", parentName),
+			Message:            parentNotFoundMessage(parentName),
 			LastTransitionTime: metav1.Now(),
 		}},
 	}
@@ -482,15 +476,34 @@ func duplicatePoolConflict(poolName string) error {
 
 // mapAllocationError translates allocator sentinel errors into the matching
 // HTTP-shaped registry errors. Pool exhaustion is HTTP 507; unknown pool is
-// a client error (the named parent does not exist).
+// a client error (the named parent does not exist). A length outside the
+// parent's limits gets the reason a claim gets for it, so a client reads both
+// refusals the same way.
 func mapAllocationError(err error) error {
 	switch {
 	case errors.Is(err, allocator.ErrPoolExhausted):
 		return registryerrors.NewInsufficientStorage("parent pool exhausted")
 	case errors.Is(err, allocator.ErrPoolNotFound):
 		return apierrors.NewBadRequest("parent IPPool not found")
+	case errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
+		return ipamerrors.New(ipamerrors.ReasonPrefixLengthRejected, err.Error())
 	default:
 		return apierrors.NewInternalError(err)
+	}
+}
+
+// carveSpanReason is the span's error reason for an allocator error that
+// mapAllocationError maps. Only an error it does not know is a server fault.
+func carveSpanReason(err error) string {
+	switch {
+	case errors.Is(err, allocator.ErrPoolExhausted):
+		return tracing.ReasonExhausted
+	case errors.Is(err, allocator.ErrPoolNotFound):
+		return tracing.ReasonPoolNotFound
+	case errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
+		return tracing.ReasonInvalid
+	default:
+		return tracing.ReasonTxError
 	}
 }
 

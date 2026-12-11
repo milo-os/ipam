@@ -69,7 +69,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 		return "", ErrRetentionLeaseRequired
 	}
 
-	parents, err := parsePoolCIDR(pool)
+	parents, err := parentsIfAllowed(pool, prefixLen)
 	if err != nil {
 		return "", err
 	}

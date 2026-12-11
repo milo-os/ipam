@@ -52,8 +52,8 @@ The claim's CREATE response body contains the allocated CIDR.
 | `spec.ipFamily` | IPFamily | no | Inferred from `cidr` when omitted. |
 | `spec.parentPoolRef.name` | string | child pools | Parent pool to carve from (same namespace/cluster scope). |
 | `spec.prefixLength` | int (0–128) | child pools | Size to carve from the parent. |
-| `spec.allocation.minPrefixLength` | int | no | Smallest prefix a claim may request from this pool. |
-| `spec.allocation.maxPrefixLength` | int | no | Largest prefix a claim may request from this pool. |
+| `spec.allocation.minPrefixLength` | int | no | Shortest prefix length, so the largest block, that a claim or a child pool may take from this pool. Unset is no limit. See [Prefix limits](#prefix-limits). |
+| `spec.allocation.maxPrefixLength` | int | no | Longest prefix length, so the smallest block, that a claim or a child pool may take from this pool. Unset is no limit. See [Prefix limits](#prefix-limits). |
 | `spec.allocation.strategy` | Strategy | no | How free blocks are chosen. |
 | `spec.visibility` | `platform` \| `consumer` \| `shared` | no | Who may allocate from the pool. |
 | `spec.maxRetentionLease` | duration | no | Caps how long any allocation of this pool may stay retained, whatever its class asks for; see [Retention leases](#retention-leases). Positive, at most `8760h`. Lowering it brings forward the deadlines of allocations the pool already retains; raising or removing it moves none back. A cap also lets a claim override a Delete class that sets no lease to `Retain`. |
@@ -65,6 +65,22 @@ The claim's CREATE response body contains the allocated CIDR.
 | `status.utilizationPercent` | int (0–100) | — | Allocated share, accurate for IPv4 and IPv6. |
 
 `IPPool` is cluster-scoped (`shortName: ippool`).
+
+### Prefix limits
+
+`minPrefixLength` and `maxPrefixLength` are checked when a block is allocated.
+A block that is already held stays.
+
+- A claim outside a pool's limits draws on another pool that offers its class
+  and allows it. With none, it is refused with 400 `PrefixLengthRejected`, and
+  the message names the pool and the limit.
+- A child pool outside its parent's limits gets the same 400. A child pool
+  stored without a range shows the refusal on its `Allocated` condition, with
+  the reason `PrefixLengthRejected`.
+- For a class with a parent, the pool that offers the root class gives the
+  chain blocks of the root class's `defaultPrefixLength`. Its limits bound that
+  length, not the claim's. A chain that has its pools for the claim's scope
+  takes nothing from it.
 
 ## IPClaim
 

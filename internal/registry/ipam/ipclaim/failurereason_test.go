@@ -116,10 +116,11 @@ func TestAddressRefusalsAreNeverServerFaults(t *testing.T) {
 		err  error
 		want string
 	}{
-		"AddressInUse":       {&allocator.AddressInUseError{AllocationName: "a"}, reasonConflict},
-		"AddressReserved":    {allocator.ErrAddressReserved, reasonConflict},
-		"AddressOutsidePool": {allocator.ErrAddressOutsidePool, reasonInvalid},
-		"PoolExhausted":      {allocator.ErrPoolExhausted, reasonPoolExhausted},
+		"AddressInUse":              {&allocator.AddressInUseError{AllocationName: "a"}, reasonConflict},
+		"AddressReserved":           {allocator.ErrAddressReserved, reasonConflict},
+		"AddressOutsidePool":        {allocator.ErrAddressOutsidePool, reasonInvalid},
+		"PoolExhausted":             {allocator.ErrPoolExhausted, reasonPoolExhausted},
+		"PrefixLengthOutsideLimits": {allocator.ErrPrefixLengthOutsideLimits, reasonInvalid},
 	}
 	for name, tc := range refusals {
 		t.Run("block/"+name, func(t *testing.T) {
@@ -161,8 +162,9 @@ func TestAddressRefusalsAreNeverServerFaults(t *testing.T) {
 		"AddressOutsidePool": {allocator.ErrAddressOutsidePool, reasonInvalid},
 		"NoOfferingPool":     {allocator.ErrNoOfferingPool, reasonPoolNotFound},
 		// Was counted as pool_not_found.
-		"PoolExhausted": {allocator.ErrPoolExhausted, reasonPoolExhausted},
-		"database":      {errors.New("conn closed"), reasonTxError},
+		"PoolExhausted":             {allocator.ErrPoolExhausted, reasonPoolExhausted},
+		"PrefixLengthOutsideLimits": {allocator.ErrPrefixLengthOutsideLimits, reasonInvalid},
+		"database":                  {errors.New("conn closed"), reasonTxError},
 	}
 	for name, tc := range resolve {
 		t.Run("resolve/"+name, func(t *testing.T) {
@@ -170,6 +172,19 @@ func TestAddressRefusalsAreNeverServerFaults(t *testing.T) {
 				t.Errorf("%s = %q, want %q", name, got, tc.want)
 			}
 		})
+	}
+}
+
+// failureReason takes the reason from the API error first, so the table above
+// cannot see a wrong step label. The pool-limit refusal is checked here at the
+// two places that choose that label.
+func TestPoolLimitRefusalStepLabelIsInvalid(t *testing.T) {
+	err := fmt.Errorf("pool %q: %w", "p", allocator.ErrPrefixLengthOutsideLimits)
+	if got := allocationFailureReason(err); got != reasonInvalid {
+		t.Errorf("allocationFailureReason = %q, want %q", got, reasonInvalid)
+	}
+	if label, _ := scopeRangeError(err, "c"); label != reasonInvalid {
+		t.Errorf("scopeRangeError label = %q, want %q", label, reasonInvalid)
 	}
 }
 

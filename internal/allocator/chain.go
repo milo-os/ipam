@@ -39,6 +39,9 @@ type ChainLookup struct {
 	leaf  *ResolvedClass
 	scope map[string]ipam.ScopeRef
 
+	// prefixLen is the length of the claim's block.
+	prefixLen int
+
 	// start is when resolution began: the first ancestry read.
 	start time.Time
 
@@ -64,21 +67,22 @@ type offerRead struct {
 	err   error
 }
 
-func newChainLookup(leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef) *ChainLookup {
-	return &ChainLookup{leaf: leaf, scope: claimScope, start: time.Now()}
+func newChainLookup(leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef, prefixLen int) *ChainLookup {
+	return &ChainLookup{leaf: leaf, scope: claimScope, prefixLen: prefixLen, start: time.Now()}
 }
 
-// BeginChainLookup starts the chain read for a claim of leaf with claimScope,
-// in one round trip that also reports whether a claim allocation row exists
-// under allocationKey (see HasClaimAllocation). The EXISTS is queued first:
-// a batch that fails repeats the first error on every later result, so an
-// error in the chain read can never hide the EXISTS result, and the EXISTS is
-// what the caller acts on before anything the chain read says.
+// BeginChainLookup starts the chain read for a claim of leaf with claimScope
+// for a block of prefixLen bits, in one round trip that also reports whether a
+// claim allocation row exists under allocationKey (see HasClaimAllocation).
+// The EXISTS is queued first: a batch that fails repeats the first error on
+// every later result, so an error in the chain read can never hide the EXISTS
+// result, and the EXISTS is what the caller acts on before anything the chain
+// read says.
 //
 // err is the EXISTS's own failure. A failure of the chain read is held for
 // Resolve or Pending.
-func BeginChainLookup(ctx context.Context, db BatchQuerier, leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef, allocationKey string) (*ChainLookup, bool, error) {
-	c := newChainLookup(leaf, claimScope)
+func BeginChainLookup(ctx context.Context, db BatchQuerier, leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef, prefixLen int, allocationKey string) (*ChainLookup, bool, error) {
+	c := newChainLookup(leaf, claimScope, prefixLen)
 	defer metrics.ObserveQuery("claim_lookup_batch", time.Now())
 
 	b := &pgx.Batch{}
@@ -210,11 +214,14 @@ func (c *ChainLookup) rootSource(want *net.IPNet) (string, error) {
 	if c.offers.err != nil {
 		return "", c.offers.err
 	}
-	class := c.leaf
+	// The pool hands out the claim's block to a leaf with no parent, and the
+	// root's to a chain.
+	class, prefixLen := c.leaf, c.prefixLen
 	if len(c.levels) > 0 {
 		class = c.levels[0].Class
+		prefixLen = defaultLength(class)
 	}
-	return pickOfferingPool(class, c.scope, want, c.offers.pools)
+	return pickOfferingPool(class, c.scope, want, prefixLen, c.offers.pools)
 }
 
 // existing is ResolveExistingPool from the chain read: the leaf pool, or the

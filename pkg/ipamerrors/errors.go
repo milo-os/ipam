@@ -58,8 +58,8 @@ const (
 	// so there is nothing to allocate from.
 	ReasonNoOfferingPool Reason = "NoOfferingPool"
 
-	// ReasonPrefixLengthRejected reports that the requested prefix length is
-	// outside what the class allows, or that neither the claim nor the class
+	// ReasonPrefixLengthRejected reports that the prefix length is outside what
+	// the class or the pool allows, or that neither the claim nor the class
 	// stated one.
 	ReasonPrefixLengthRejected Reason = "PrefixLengthRejected"
 

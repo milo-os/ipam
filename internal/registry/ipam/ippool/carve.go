@@ -34,6 +34,8 @@ const (
 	reasonParentNotReady = "ParentNotReady"
 	// reasonParentExhausted: the parent has no free block of spec.prefixLength.
 	reasonParentExhausted = "ParentExhausted"
+	// reasonPrefixLengthRejected: the parent's limits refuse spec.prefixLength.
+	reasonPrefixLengthRejected = "PrefixLengthRejected"
 )
 
 // createOnUpdate creates a pool that an update found missing.
@@ -103,7 +105,7 @@ func (r *AllocatingIPPoolREST) carveStranded(ctx context.Context, pool *ipam.IPP
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return r.recordCarveFailure(ctx, pool, childKey, reasonParentNotFound,
-				fmt.Sprintf("parent IPPool %q not found", parentName))
+				parentNotFoundMessage(parentName))
 		}
 		klog.ErrorS(err, "Could not read the parent of a child pool that holds no range", "pool", childKey, "parent", parentName)
 		return pool
@@ -136,19 +138,11 @@ func (r *AllocatingIPPoolREST) carveStranded(ctx context.Context, pool *ipam.IPP
 	})
 	if err != nil {
 		_ = tx.Rollback(ctx)
-		switch {
-		case registryerrors.IsUniqueViolation(err, registryerrors.HolderConstraint):
+		if registryerrors.IsUniqueViolation(err, registryerrors.HolderConstraint) {
 			// The pool already holds a carve: a concurrent update carved it.
 			return r.reread(ctx, pool)
-		case errors.Is(err, allocator.ErrPoolExhausted):
-			return r.recordCarveFailure(ctx, pool, childKey, reasonParentExhausted,
-				fmt.Sprintf("parent IPPool %q has no free /%d", parentName, pool.Spec.PrefixLength))
-		case errors.Is(err, allocator.ErrPoolNotFound):
-			return r.recordCarveFailure(ctx, pool, childKey, reasonParentNotFound,
-				fmt.Sprintf("parent IPPool %q not found", parentName))
 		}
-		klog.ErrorS(err, "Could not carve a child pool that holds no range", "pool", childKey, "parent", parentName)
-		return pool
+		return r.carveFailed(ctx, pool, childKey, err)
 	}
 
 	stored, err := r.lockStored(ctx, tx, childKey)
@@ -171,6 +165,39 @@ func (r *AllocatingIPPoolREST) carveStranded(ctx context.Context, pool *ipam.IPP
 	}
 	klog.V(2).InfoS("Carved a child pool that was stored without a range", "pool", childKey, "cidr", cidr)
 	return stored
+}
+
+// carveFailed records on a stranded child pool why its parent refused the
+// carve. Any other failure is the server's: it is logged, and the pool is
+// returned as the update left it.
+func (r *AllocatingIPPoolREST) carveFailed(ctx context.Context, pool *ipam.IPPool, childKey string, err error) *ipam.IPPool {
+	parentName := pool.Spec.ParentPoolRef.Name
+	if reason, message, ok := carveRefusal(err, parentName, pool.Spec.PrefixLength); ok {
+		return r.recordCarveFailure(ctx, pool, childKey, reason, message)
+	}
+	klog.ErrorS(err, "Could not carve a child pool that holds no range", "pool", childKey, "parent", parentName)
+	return pool
+}
+
+// parentNotFoundMessage is the condition message of a child pool whose parent
+// does not exist. Every place that reports it uses this text.
+func parentNotFoundMessage(parentName string) string {
+	return fmt.Sprintf("parent IPPool %q not found", parentName)
+}
+
+// carveRefusal is the reason and message of a stranded child pool's Allocated
+// condition for a carve that its parent refused. ok is false for any other
+// error, which is the server's.
+func carveRefusal(err error, parentName string, prefixLength int) (reason, message string, ok bool) {
+	switch {
+	case errors.Is(err, allocator.ErrPoolExhausted):
+		return reasonParentExhausted, fmt.Sprintf("parent IPPool %q has no free /%d", parentName, prefixLength), true
+	case errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
+		return reasonPrefixLengthRejected, err.Error(), true
+	case errors.Is(err, allocator.ErrPoolNotFound):
+		return reasonParentNotFound, parentNotFoundMessage(parentName), true
+	}
+	return "", "", false
 }
 
 // recordCarveFailure sets a stranded child pool's Allocated condition to False

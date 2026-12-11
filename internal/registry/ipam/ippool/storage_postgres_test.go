@@ -75,6 +75,16 @@ func rootPoolObj(name, cidr string, family ipam.IPFamily) *ipam.IPPool {
 	}
 }
 
+func childOf(parent, name string, prefixLength int) *ipam.IPPool {
+	return &ipam.IPPool{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: ipam.IPPoolSpec{
+			ParentPoolRef: &ipam.LocalRef{Name: parent},
+			PrefixLength:  prefixLength,
+		},
+	}
+}
+
 func createPool(t *testing.T, s *AllocatingIPPoolREST, ctx context.Context, p *ipam.IPPool) error {
 	t.Helper()
 	_, err := s.Create(ctx, p, nil, &metav1.CreateOptions{})
@@ -91,20 +101,11 @@ func TestCreatingTheSameChildPoolNameTwiceConflicts(t *testing.T) {
 	if err := createPool(t, s, ctx, rootPoolObj("parent", "10.171.0.0/16", ipam.IPv4)); err != nil {
 		t.Fatalf("create root pool: %v", err)
 	}
-	child := func() *ipam.IPPool {
-		return &ipam.IPPool{
-			ObjectMeta: metav1.ObjectMeta{Name: "child"},
-			Spec: ipam.IPPoolSpec{
-				ParentPoolRef: &ipam.LocalRef{Name: "parent"},
-				PrefixLength:  24,
-			},
-		}
-	}
-	if err := createPool(t, s, ctx, child()); err != nil {
+	if err := createPool(t, s, ctx, childOf("parent", "child", 24)); err != nil {
 		t.Fatalf("create child pool: %v", err)
 	}
 
-	err := createPool(t, s, ctx, child())
+	err := createPool(t, s, ctx, childOf("parent", "child", 24))
 	if err == nil {
 		t.Fatal("second Create succeeded; a duplicate child pool name must be refused")
 	}

@@ -657,22 +657,7 @@ func restoreOffer(t *testing.T, db *pgxpool.Pool, pool string) {
 
 func setClassNames(t *testing.T, db *pgxpool.Pool, pool string, names []string) {
 	t.Helper()
-	ctx := context.Background()
-	key := tenant.Identity{Name: testProject}.ResourceKey("ippools", pool)
-	var data []byte
-	if err := db.QueryRow(ctx, `SELECT data FROM ipam_objects WHERE key = $1`, key).Scan(&data); err != nil {
-		t.Fatalf("read pool %s: %v", pool, err)
-	}
-	var p ipamv1alpha1.IPPool
-	if err := json.Unmarshal(data, &p); err != nil {
-		t.Fatalf("decode pool %s: %v", pool, err)
-	}
-	p.Spec.ClassNames = names
-	if data, err := json.Marshal(&p); err != nil {
-		t.Fatalf("encode pool %s: %v", pool, err)
-	} else if _, err := db.Exec(ctx, `UPDATE ipam_objects SET data = $1 WHERE key = $2`, data, key); err != nil {
-		t.Fatalf("update pool %s: %v", pool, err)
-	}
+	editPool(t, db, pool, func(p *ipamv1alpha1.IPPool) { p.Spec.ClassNames = names })
 }
 
 // deallocateAll forgets every statement the pool's one connection prepared.

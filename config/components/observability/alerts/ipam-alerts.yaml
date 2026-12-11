@@ -418,7 +418,8 @@ spec:
               Pool provisioning for class {{ $labels.class }} has been failing for 5 minutes.
               Claims of this class fail before allocation is attempted, because the pool they
               draw from cannot be created. The usual causes are an exhausted parent pool with
-              no block left to carve, and a class chain whose root is backed by no pool at all.
+              no block left to carve, a parent pool whose minPrefixLength or maxPrefixLength
+              refuses the level's length, and a class chain whose root is backed by no pool at all.
             runbook_url: "https://github.com/miloapis/ipam/blob/main/docs/runbooks/ipam-cascade-provisioning.md"
 
         - alert: IPAMCascadeProvisioningThrashing
