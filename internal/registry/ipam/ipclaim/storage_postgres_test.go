@@ -92,6 +92,37 @@ func newPostgresREST(t *testing.T) (*AllocatingREST, *pgxpool.Pool) {
 	}, db
 }
 
+// editPool rewrites pool's stored object in the test project directly, as an
+// operator's edit would leave it, without the hooks of a pool update.
+func editPool(t *testing.T, db *pgxpool.Pool, pool string, edit func(*ipamv1alpha1.IPPool)) {
+	t.Helper()
+	key, data := editedPool(t, db, pool, edit)
+	if _, err := db.Exec(context.Background(), `UPDATE ipam_objects SET data = $2 WHERE key = $1`, key, data); err != nil {
+		t.Fatalf("write pool %s: %v", pool, err)
+	}
+}
+
+// editedPool returns pool's storage key and its stored object after edit, and
+// writes nothing, for a caller that writes it in a transaction of its own.
+func editedPool(t *testing.T, db *pgxpool.Pool, pool string, edit func(*ipamv1alpha1.IPPool)) (string, []byte) {
+	t.Helper()
+	key := tenant.Identity{Name: testProject}.ResourceKey("ippools", pool)
+	var data []byte
+	if err := db.QueryRow(context.Background(), `SELECT data FROM ipam_objects WHERE key = $1`, key).Scan(&data); err != nil {
+		t.Fatalf("read pool %s: %v", pool, err)
+	}
+	var p ipamv1alpha1.IPPool
+	if err := json.Unmarshal(data, &p); err != nil {
+		t.Fatalf("decode pool %s: %v", pool, err)
+	}
+	edit(&p)
+	data, err := json.Marshal(&p)
+	if err != nil {
+		t.Fatalf("encode pool %s: %v", pool, err)
+	}
+	return key, data
+}
+
 func newClassClaim() *ipam.IPClaim {
 	return &ipam.IPClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "claim-1", Namespace: "default"},

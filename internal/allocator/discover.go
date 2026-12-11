@@ -26,6 +26,10 @@ var ErrNoOfferingPool = errors.New("ipam: no pool offers this class")
 // Pools offer the ROOT of the class's parent chain, not the leaf. A leaf binds
 // an allocation out of what its ancestry provisions, so an operator backs the
 // chain once at the top rather than once per class hanging off it.
+//
+// It chooses for a block of the root's default length, as DiscoverPoolFor
+// says. For a class with no parent, that is the class's own default, so a
+// claim that states another length resolves through BeginChainLookup.
 func DiscoverPool(ctx context.Context, tx Querier, class *ResolvedClass, claimScope map[string]ipam.ScopeRef) (string, error) {
 	return DiscoverPoolFor(ctx, tx, class, claimScope, nil)
 }
@@ -36,6 +40,9 @@ func DiscoverPool(ctx context.Context, tx Querier, class *ResolvedClass, claimSc
 // has to land in the pool that holds it, not in whichever pool the strategy
 // prefers. No offering pool containing it is ErrAddressOutsidePool, naming the
 // pools that were checked.
+//
+// A pool whose limits refuse a block of the root's default length, the block
+// that the chain's root carves, is passed over for one that allows it.
 func DiscoverPoolFor(ctx context.Context, tx Querier, class *ResolvedClass, claimScope map[string]ipam.ScopeRef, want *net.IPNet) (string, error) {
 	defer metrics.ObserveQuery("discover_pool", time.Now())
 
@@ -47,12 +54,13 @@ func DiscoverPoolFor(ctx context.Context, tx Querier, class *ResolvedClass, clai
 	if err != nil {
 		return "", err
 	}
-	return pickOfferingPool(class, claimScope, want, offered)
+	return pickOfferingPool(class, claimScope, want, defaultLength(root), offered)
 }
 
 // pickOfferingPool is the half of DiscoverPoolFor that reads nothing: the
-// choice among the pools offering the chain's root.
-func pickOfferingPool(class *ResolvedClass, claimScope map[string]ipam.ScopeRef, want *net.IPNet, offered []offeringPool) (string, error) {
+// choice among the pools offering the chain's root, for a block of prefixLen
+// bits.
+func pickOfferingPool(class *ResolvedClass, claimScope map[string]ipam.ScopeRef, want *net.IPNet, prefixLen int, offered []offeringPool) (string, error) {
 	var candidates []offeringPool
 	for _, c := range offered {
 		// The one filter that depends on the claim rather than on the class.
@@ -70,6 +78,7 @@ func pickOfferingPool(class *ResolvedClass, claimScope map[string]ipam.ScopeRef,
 			return "", fmt.Errorf("%w (class %q)", err, class.Name)
 		}
 	}
+	candidates = poolsAllowing(candidates, prefixLen)
 
 	best := 0
 	for i := 1; i < len(candidates); i++ {
@@ -101,6 +110,35 @@ func poolsContaining(candidates []offeringPool, want net.IPNet) ([]offeringPool,
 			ErrAddressOutsidePool, want.String(), strings.Join(checked, ", "))
 	}
 	return out, nil
+}
+
+// poolsAllowing narrows candidates to the pools whose limits allow a block of
+// prefixLen bits. When none does, it leaves them as they are: the refusal is
+// the allocation's, under the lock of the pool chosen (checkPoolLimits). It
+// cannot be discovery's, because a claim whose chain already has its pools
+// takes no block from the pool discovery finds.
+func poolsAllowing(candidates []offeringPool, prefixLen int) []offeringPool {
+	var out []offeringPool
+	for i := range candidates {
+		if checkPoolLimits(&candidates[i].pool, prefixLen) == nil {
+			out = append(out, candidates[i])
+		}
+	}
+	if len(out) == 0 {
+		return candidates
+	}
+	return out
+}
+
+// defaultLength is the length of class's block when a claim states none, which
+// is also the length of the pools class provisions. It is 0 for a class that
+// settles none, and allocating under that class is refused for it.
+func defaultLength(class *ResolvedClass) int {
+	prefixLen, err := EffectivePrefixLength(class.IPClass, nil)
+	if err != nil {
+		return 0
+	}
+	return prefixLen
 }
 
 // chainRoot returns the class whose pools back the chain: the furthest ancestor,

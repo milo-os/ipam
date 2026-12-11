@@ -201,6 +201,11 @@ func scopeRangeError(err error, claimName string) (string, error) {
 		// A level's pool is not a pool the caller named, so there is no pool
 		// name to report; the message carries the class and the range.
 		return allocationFailureReason(err), mapAllocationError(err, "", claimName)
+	case errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
+		// Unlike the refusals above, the message names a pool: the one whose
+		// limits refuse the block. The caller did not name that pool, but its
+		// limit is what an operator has to change.
+		return reasonInvalid, ipamerrors.New(ipamerrors.ReasonPrefixLengthRejected, err.Error())
 	}
 	var missingRole *scope.MissingRoleError
 	if errors.As(err, &missingRole) {

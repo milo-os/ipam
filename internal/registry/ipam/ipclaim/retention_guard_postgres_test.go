@@ -2,7 +2,6 @@ package ipclaim
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -23,31 +22,7 @@ import (
 // edit would leave it, without the update hook that tightens existing leases.
 func setPoolCap(t *testing.T, db *pgxpool.Pool, pool string, lease *metav1.Duration) {
 	t.Helper()
-	key, data := poolWithCap(t, db, pool, lease)
-	if _, err := db.Exec(context.Background(), `UPDATE ipam_objects SET data = $2 WHERE key = $1`, key, data); err != nil {
-		t.Fatalf("write pool %s: %v", pool, err)
-	}
-}
-
-// poolWithCap returns pool's storage key and its stored object with
-// maxRetentionLease set to lease, or cleared when lease is nil.
-func poolWithCap(t *testing.T, db *pgxpool.Pool, pool string, lease *metav1.Duration) (string, []byte) {
-	t.Helper()
-	key := tenant.Identity{Name: testProject}.ResourceKey("ippools", pool)
-	var data []byte
-	if err := db.QueryRow(context.Background(), `SELECT data FROM ipam_objects WHERE key = $1`, key).Scan(&data); err != nil {
-		t.Fatalf("read pool %s: %v", pool, err)
-	}
-	var p ipamv1alpha1.IPPool
-	if err := json.Unmarshal(data, &p); err != nil {
-		t.Fatalf("decode pool %s: %v", pool, err)
-	}
-	p.Spec.MaxRetentionLease = lease
-	data, err := json.Marshal(&p)
-	if err != nil {
-		t.Fatalf("encode pool %s: %v", pool, err)
-	}
-	return key, data
+	editPool(t, db, pool, func(p *ipamv1alpha1.IPPool) { p.Spec.MaxRetentionLease = lease })
 }
 
 // removeCapUnderLock clears pool's maxRetentionLease in a transaction it
@@ -56,7 +31,7 @@ func poolWithCap(t *testing.T, db *pgxpool.Pool, pool string, lease *metav1.Dura
 func removeCapUnderLock(t *testing.T, db *pgxpool.Pool, pool string) (commit func()) {
 	t.Helper()
 	ctx := context.Background()
-	key, data := poolWithCap(t, db, pool, nil)
+	key, data := editedPool(t, db, pool, func(p *ipamv1alpha1.IPPool) { p.Spec.MaxRetentionLease = nil })
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

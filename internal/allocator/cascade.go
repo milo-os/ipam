@@ -196,6 +196,10 @@ func planLevels(ctx context.Context, chain []*ResolvedClass, claimScope map[stri
 // separately: a level that exists must be visible to every other caller
 // immediately, and holding one transaction across the whole chain would make a
 // herd of first claims serialise behind the slowest.
+//
+// It resolves for a block of leaf's default length. A pool's limits can allow
+// one length and refuse another, so a claim that states its own length
+// resolves through BeginChainLookup.
 func ResolvePool(ctx context.Context, db TxBeginner, leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef) (string, error) {
 	return ResolvePoolFor(ctx, db, leaf, claimScope, nil)
 }
@@ -217,7 +221,7 @@ func ResolvePool(ctx context.Context, db TxBeginner, leaf *ResolvedClass, claimS
 // its address. A pool placed before adoption, by first-free, is never moved,
 // so an address outside it stays refused.
 func ResolvePoolFor(ctx context.Context, db TxBeginner, leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef, want *net.IPNet) (string, error) {
-	chain := newChainLookup(leaf, claimScope)
+	chain := newChainLookup(leaf, claimScope, defaultLength(leaf))
 	return chain.Resolve(ctx, db, want)
 }
 
@@ -230,8 +234,10 @@ func ResolvePoolFor(ctx context.Context, db TxBeginner, leaf *ResolvedClass, cla
 //
 // Every read is lock-free and decides nothing a later lock does not decide
 // again, so they run on db without a transaction.
+//
+// Like ResolvePool, it resolves for a block of leaf's default length.
 func ResolveExistingPool(ctx context.Context, db BatchQuerier, leaf *ResolvedClass, claimScope map[string]ipam.ScopeRef) (string, []CascadeLevel, error) {
-	chain := newChainLookup(leaf, claimScope)
+	chain := newChainLookup(leaf, claimScope, defaultLength(leaf))
 	return chain.existing(ctx, db)
 }
 
@@ -631,7 +637,7 @@ func carveFromPool(ctx context.Context, tx pgx.Tx, sourcePoolKey string, prefixL
 	if err != nil {
 		return nil, err
 	}
-	parents, err := parsePoolCIDR(pool)
+	parents, err := parentsIfAllowed(pool, prefixLen)
 	if err != nil {
 		return nil, err
 	}

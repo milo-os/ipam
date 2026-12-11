@@ -2,6 +2,7 @@ package serversideapply
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -351,6 +352,42 @@ func TestAStrandedChildPoolReportsWhyItIsNotCarved(t *testing.T) {
 	got, created, err := r.serverSideApply(t, ctx, childPoolManifest("child", "parent", 24), false)
 	if err != nil || !created {
 		t.Fatalf("apply child after recreate: created=%v err=%v", created, err)
+	}
+	assertCarved(t, got, "10.0.0.0/24")
+}
+
+// A stranded child pool its parent's limits refuse says which limit it breaks,
+// and is carved once the parent allows it.
+func TestAStrandedChildPoolReportsTheLimitItBreaks(t *testing.T) {
+	r := newRegistries(t)
+	ctx := projectCtx(applyProject, metav1.NamespaceNone)
+
+	parent := rootPoolManifest("parent", "10.0.0.0/16")
+	parent["spec"].(map[string]any)["allocation"] = map[string]any{"maxPrefixLength": int64(20)}
+	if _, _, err := r.serverSideApply(t, ctx, parent, false); err != nil {
+		t.Fatalf("apply parent: %v", err)
+	}
+	r.strand(t, ctx, "child", "parent", 24)
+
+	got, _, err := r.serverSideApply(t, ctx, childPoolManifest("child", "parent", 24), false)
+	if err != nil {
+		t.Fatalf("reapply stranded child pool: %v", err)
+	}
+	c := meta.FindStatusCondition(got.Status.Conditions, "Allocated")
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "PrefixLengthRejected" {
+		t.Fatalf("Allocated condition = %+v, want False/PrefixLengthRejected", c)
+	}
+	if !strings.Contains(c.Message, "maxPrefixLength 20") {
+		t.Errorf("message %q does not name the limit", c.Message)
+	}
+
+	parent["spec"].(map[string]any)["allocation"] = map[string]any{"maxPrefixLength": int64(24)}
+	if _, _, err := r.serverSideApply(t, ctx, parent, false); err != nil {
+		t.Fatalf("raise the parent's limit: %v", err)
+	}
+	got, _, err = r.serverSideApply(t, ctx, childPoolManifest("child", "parent", 24), false)
+	if err != nil {
+		t.Fatalf("reapply against the raised limit: %v", err)
 	}
 	assertCarved(t, got, "10.0.0.0/24")
 }

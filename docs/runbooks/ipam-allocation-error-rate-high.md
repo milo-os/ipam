@@ -26,7 +26,7 @@ The `reason` label distinguishes root causes:
 | `pool_exhausted` | The target pool, or an ancestor the cascade provisions from, is full (507) | See `ipam-pool-exhaustion-imminent.md` |
 | `pool_not_found` | No pool offers the claim's class | Config drift; check the class's offering pools |
 | `class_not_found` | The class, or the default class, does not exist | Config drift; check `spec.className` |
-| `invalid` | The request was refused as malformed (400/422): bad `spec.address`, wrong family, unaligned or out-of-pool address, missing scope role, unplaced range | Caller error; find the caller in audit logs |
+| `invalid` | The request was refused as malformed (400/422): bad `spec.address`, wrong family, unaligned or out-of-pool address, missing scope role, unplaced range, prefix length outside the class's or the pool's limits | Caller error, or a pool's limit: that 400 names the pool and the limit. Find the caller in audit logs |
 | `conflict` | The name or the address is taken (409) | Caller error, or a retained allocation under the name |
 | `forbidden` | Admission refused the claim (403): quota, policy | Check the project's quota |
 | `namespace_not_live` | The claim's namespace is missing or terminating | Caller error |

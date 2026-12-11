@@ -461,7 +461,7 @@ func (r *AllocatingREST) create(ctx context.Context, claim *ipam.IPClaim, create
 	// comes in the order it did when each was a round trip of its own: a
 	// duplicate's 409 before a broken chain, and the checks below that read
 	// nothing between the two.
-	chain, retainedFound, err := allocator.BeginChainLookup(ctx, r.db, class, claim.Spec.Scope, allocationKey)
+	chain, retainedFound, err := allocator.BeginChainLookup(ctx, r.db, class, claim.Spec.Scope, prefixLen, allocationKey)
 
 	// A claim recreated under the name of one whose address was retained takes
 	// that address back, before any pool is resolved: the retained row names
@@ -773,7 +773,7 @@ func allocationFailureReason(err error) string {
 		return reasonConflict
 	case errors.Is(err, allocator.ErrAddressOutsidePool), errors.Is(err, allocation.ErrUnalignedAddress),
 		errors.Is(err, allocation.ErrInvalidAddress), errors.Is(err, allocation.ErrPrefixLenMismatch),
-		errors.Is(err, allocator.ErrRetentionLeaseRequired):
+		errors.Is(err, allocator.ErrRetentionLeaseRequired), errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
 		return reasonInvalid
 	default:
 		return reasonTxError
@@ -1106,6 +1106,8 @@ func resolvePoolError(err error) error {
 		return ipamerrors.New(ipamerrors.ReasonAddressOutsidePool, err.Error())
 	case errors.Is(err, allocator.ErrNoOfferingPool):
 		return ipamerrors.New(ipamerrors.ReasonNoOfferingPool, err.Error())
+	case errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
+		return ipamerrors.New(ipamerrors.ReasonPrefixLengthRejected, err.Error())
 	case errors.Is(err, allocator.ErrPoolExhausted):
 		// Running out of space while provisioning an ancestor is the same
 		// outcome as running out in the pool the claim was headed for, and
@@ -1143,6 +1145,8 @@ func mapAllocationError(err error, poolName, claimName string) error {
 		return ipamerrors.NewAddressReserved(v1alpha1.Resource("ipclaims"), claimName, err.Error())
 	case errors.Is(err, allocator.ErrAddressOutsidePool):
 		return ipamerrors.New(ipamerrors.ReasonAddressOutsidePool, err.Error())
+	case errors.Is(err, allocator.ErrPrefixLengthOutsideLimits):
+		return ipamerrors.New(ipamerrors.ReasonPrefixLengthRejected, err.Error())
 	case errors.Is(err, allocation.ErrUnalignedAddress):
 		return ipamerrors.New(ipamerrors.ReasonAddressUnaligned, err.Error())
 	case errors.Is(err, allocation.ErrInvalidAddress), errors.Is(err, allocation.ErrPrefixLenMismatch):

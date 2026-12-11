@@ -76,7 +76,23 @@ the pool they draw from cannot be created.
    ```bash
    kubectl get ipclasses <class> -o yaml   # follow .spec.parentClassName up
    ```
-4. **Read the apiserver logs** for the class name; provisioning failures log the
+4. **Check the parent's limits allow the level's length.** A level is a block
+   of its class's `defaultPrefixLength`, and a parent refuses a block outside
+   its `minPrefixLength` and `maxPrefixLength`. A caller that reports this
+   cause has a 400 `PrefixLengthRejected`. Its message names the pool and the
+   limit. For the root level, compare the root class's default with the limits
+   of the pool that offers it:
+   ```bash
+   kubectl get ipclasses <root-class> -o jsonpath='{.spec.defaultPrefixLength}{"\n"}'
+   kubectl get ippools -o custom-columns=\
+   NAME:.metadata.name,CLASSES:.spec.classNames,MIN:.spec.allocation.minPrefixLength,MAX:.spec.allocation.maxPrefixLength
+   ```
+   If the length is outside the limits, page the platform network team (see
+   Escalation). Give them the pool, its limit and the class's
+   `defaultPrefixLength`. Do not change the class's `defaultPrefixLength` to
+   clear the alert. Pools that the class provisions after the change get the
+   new length, but the pools it already made keep the old one.
+5. **Read the apiserver logs** for the class name; provisioning failures log the
    level and the underlying Postgres error.
    ```bash
    kubectl logs -n ipam-system -l app.kubernetes.io/name=ipam --tail=200 | grep -i provision
@@ -134,7 +150,8 @@ plus one read per further ancestor, and should be a few milliseconds.
 ## Escalation
 
 Provisioning failures block all claims of the affected class. If the cause is an
-exhausted or missing parent pool, the fix is operator action on the pool — page
+exhausted or missing parent pool, or a parent's limits, the fix is operator
+action on the pool — page
 the platform network team. Do not delete a provisioned pool to "retry": the
 address space it holds is carved out of its parent and its children reference
 it.
