@@ -37,6 +37,8 @@ This document proposes a fourth allocation strategy, `NextFit`. A `NextFit` pool
 
 The position is a row per pool and address space, in a new table beside `ipam_pool_search_floor`. The allocator reads and writes the row under the pool lock that every claim takes now. A pool can use `NextFit` only when it gives out one block size.
 
+`NextFit` promises an order, not a time, and a full pool gives no wait ([The order wraps at the end of the pool](#the-order-wraps-at-the-end-of-the-pool)). A pool that runs near full, as scarce public IPv4 pools can, gets the least from the order, so `NextFit` alone is not a complete fix for [milo-os/ipam#241](https://github.com/milo-os/ipam/issues/241). A guarantee in time needs a hold: the retention lease of [milo-os/ipam#107](https://github.com/milo-os/ipam/issues/107) gives one to the last holder, in classes whose claims retain their address.
+
 ## Problem Statement
 
 A public address does not stay inside the service. Its holder copies it into Domain Name System (DNS) records, allow lists and client configuration that IPAM cannot see. When the holder deletes its claim, these copies stay.
@@ -88,7 +90,7 @@ At the end of the pool, the search starts again at the start and skips the held 
 - An address that its holder kept for most of a pass can be freed just ahead of the position. The next claim then gets it, in both orders.
 - A full pool gives no wait. Its only free block is the block that was just freed.
 
-So `NextFit` promises an order, not a time. The wait grows with the free space of the pool, and it falls as the rate of claims rises.
+So `NextFit` promises an order, not a time. The wait grows with the free space of the pool, and it falls as the rate of claims rises. A tenant that creates and deletes claims in a loop moves the position one block per loop, so quota and rate limits, not the order, bound how fast it reaches a freed block.
 
 ### Two replicas
 
@@ -201,16 +203,21 @@ The rules:
 - A claim that rolls back leaves the position as it was, because the write is in the transaction of the claim.
 - A claim that names its address (`spec.address`) searches nothing, and it leaves the position as it was.
 - With no row, the search starts just after the highest claim of the address space. With no claim, it starts at the start of the range. Reservations and carves do not count, because the order does not give them. A reservation at the end of the range would send the search back to the start. The rows keep no release history, so a block freed just before the change to `NextFit` can still come first, once.
+- The read of the highest claim needs no new index. It reads [`idx_ipam_cidr_alloc_pool_addr`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/migrations/002_class_model.sql#L927-L929), the index of the bounded scan on `(pool_key, allocated_cidr)`, backwards, and stops at the first row with `purpose = 'Claim'` in the address space. The index carries `purpose` and `scope_digest`, so the filter reads the index's INCLUDE columns, and no new index is needed. The read steps over the rows of other address spaces, and over the reservations and carves above the highest claim, as the bounded scan does.
 - A carve takes a block out of the pool for a child pool, in every address space at once ([`carveFromPool`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/allocator/cascade.go#L629-L661)). Its search, `spaceAll`, has no floor row and no position row ([`lockPoolAndFloor`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/allocator/prefix.go#L138)). So `findBlock` treats `NextFit` as `FirstFit` for a carve: the search starts at the start of the range, and every position stays as it was. A carve that names its block leaves every position as it was too.
 - A pool has one range today ([`parsePoolCIDR`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/allocator/prefix.go#L912-L922)). If a pool gets several, the order runs through them in the order of the scan. "The start" is then the start of the first range.
 - A position can lie outside the range, for example after the `status.allocatedCIDR` of a child pool changes. The scan skips a range that lies below its start address, and it starts a range that lies above it at the range start ([`advanceParent`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/allocation/scan.go#L246-L272)). So the first search finds nothing, or it searches the whole range. The claim gets the lowest free block at or above the floor, and the new position lies inside the range.
-- A retained allocation stays held, so the order skips it. When its lease ends, its block is freed behind the position.
+- A retained allocation stays held, so the order skips it. When its lease ends, its block is freed where it lies and waits for the position like any other.
 
 ### 4. One block size only
 
-Validation accepts `NextFit` only when `minPrefixLength` and `maxPrefixLength` are both set and equal.
+Validation accepts `NextFit` only when `minPrefixLength` and `maxPrefixLength` are both set and equal. The check sits beside the check of today that the minimum is not above the maximum, in [`validateIPPool`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/registry/ipam/ippool/strategy.go#L207-L213). That function runs on create ([`Validate`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/registry/ipam/ippool/strategy.go#L109-L112)) and on update ([`ValidateUpdate`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/registry/ipam/ippool/strategy.go#L125-L148)). So the limits of a `NextFit` pool stay set and equal. A later write that makes them differ, or unsets one, is refused while the strategy is `NextFit`. To give out more than one size, an operator sets the strategy back to `FirstFit` in the same write or before it.
 
-Today the allocator does not read these two fields. Pool validation checks only that the minimum is not above the maximum ([`validateIPPool`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/registry/ipam/ippool/strategy.go#L207-L213)). The size of a claim comes from the `allowedPrefixLengths` of its class ([`EffectivePrefixLength`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/allocator/class.go#L284-L315)). So the allocator also refuses a block of any other size from a `NextFit` pool, for a claim or a carve. Its error names the size of the pool. A pool that child pools carve from at another size cannot use `NextFit`. The other strategies keep the behaviour of today.
+For the size, validation is all that `NextFit` adds. Since [milo-os/ipam#244](https://github.com/milo-os/ipam/pull/244), the allocator reads the two limits. [`checkPoolLimits`](https://github.com/milo-os/ipam/blob/d11f1b6bb598239b6a2cd2612d459b07db86e6ac/internal/allocator/limits.go#L21-L32) refuses a block outside them, for a claim ([`AllocatePrefix`](https://github.com/milo-os/ipam/blob/d11f1b6bb598239b6a2cd2612d459b07db86e6ac/internal/allocator/prefix.go#L72)) and for a carve ([`carveFromPool`](https://github.com/milo-os/ipam/blob/d11f1b6bb598239b6a2cd2612d459b07db86e6ac/internal/allocator/cascade.go#L640)). The refusal is a 400 `PrefixLengthRejected` that names the pool and the limit. On a pool with two equal limits, it refuses every block of another size. When several pools offer the class of a claim, IPAM passes over a pool whose limits refuse the claim for one that allows it ([`poolsAllowing`](https://github.com/milo-os/ipam/blob/d11f1b6bb598239b6a2cd2612d459b07db86e6ac/internal/allocator/discover.go#L120-L131)). So `NextFit` adds no refusal of its own, and a pool that child pools carve from at another size cannot use `NextFit`. The other strategies keep the behaviour of today.
+
+A write that moves both limits to a new equal size passes validation. A claim or a child pool that holds a block keeps it, and a claim that takes back its retained block gets it ([milo-os/ipam#244](https://github.com/milo-os/ipam/pull/244)). So until the blocks of the old size are freed, the pool holds two sizes. Every new block is of the new size and takes one whole free slot, in either order, so `NextFit` adds no refusal; the old blocks keep some free addresses out of use until they go, in both orders.
+
+A later change that relaxes this rule needs an alert for the refusal of [milo-os/ipam#197](https://github.com/milo-os/ipam/issues/197) first. A `NextFit` pool of mixed sizes refuses a large claim while it has free addresses, and no alert fires for that today.
 
 ## API Changes
 
@@ -225,7 +232,8 @@ Every place that names the strategies today gains `NextFit`:
 
 Also:
 
-- `IPPool` validation refuses `NextFit` unless `minPrefixLength` and `maxPrefixLength` are both set and equal.
+- `IPPool` validation refuses `NextFit` unless `minPrefixLength` and `maxPrefixLength` are both set and equal, on create and on update (section 4).
+- No new error. A block of another size gets the refusal of [milo-os/ipam#244](https://github.com/milo-os/ipam/pull/244), a 400 `PrefixLengthRejected`.
 - No change to `IPClaim`, `IPClass`, `IPAllocation` or any status.
 - No new import. `internal/allocation/` stays standard-library only, by the fifth constraint of the repository's `CLAUDE.md`.
 
@@ -243,16 +251,18 @@ Also:
 
 **A random free block.** Rejected: in a small pool, a random choice often gives the freed block to one of the next few claims. A random choice also needs the whole free set, so it cannot use the bounded scan.
 
-**The least recently released block first.** This is the example rule of RFC 2131, and it gives the best order. Rejected: it needs a release time for each freed block, so a row stays for every address that was ever freed. `NextFit` gives almost the same order with one row per pool and address space.
+**The least recently released block first.** Rejected: it needs a row for each freed block until it is given again. RFC 2131's example is least recently *assigned*, which is the order `NextFit` gives. The two differ after the order wraps: a block freed just ahead of the position comes back next under `NextFit`, last under this rule.
 
-**A hold with a deadline for every freed block.** Not proposed here. The retention lease of [milo-os/ipam#107](https://github.com/milo-os/ipam/issues/107) already holds a released address for its last holder until a deadline, class by class. A hold for every freed block keeps addresses out of use for the whole deadline, and it needs its own sweep. The lease and `NextFit` work together: when a lease ends, its block goes behind the position.
+**The last owner's block first.** Not proposed here. `NextFit` targets records that outlive their holder, not a tenant that sets out to take a freed address. For that, affinity is the follow-up: the last owner gets its address back first, as [RFC 2131, section 4.3.1](https://www.rfc-editor.org/rfc/rfc2131.html#section-4.3.1), gives a client its previous address first. [Pauley et al. (IEEE S&P 2022)](https://arxiv.org/abs/2204.05122) simulated this as IP tagging (Table VI). It cut the addresses that an attacker reached by 99.94%, while the oldest address first raised the median time to reuse by only 62% over a random choice.
+
+**A hold with a deadline for every freed block.** Not proposed here. The retention lease of [milo-os/ipam#107](https://github.com/milo-os/ipam/issues/107) already holds a released address for its last holder until a deadline, class by class. A hold for every freed block keeps addresses out of use for the whole deadline. It could reuse the sweeper that ends retention leases ([`retention.go`](https://github.com/milo-os/ipam/blob/d11f1b6bb598239b6a2cd2612d459b07db86e6ac/internal/allocator/retention.go)), but every freed block would then stay a row until its deadline. The lease and `NextFit` work together: when a lease ends, its block waits for the position.
 
 ## Migration and Compatibility
 
 - A new migration creates `ipam_pool_next_address`. It needs no backfill, because a missing row has a defined start (section 3).
 - Existing pools do not change. `FirstFit` stays the default.
 - An earlier version accepts `NextFit` in a pool write. Pool validation does not check the value of the strategy ([`validateIPPool`](https://github.com/milo-os/ipam/blob/b805f028c6b4f931de6dd25a8f6bcdb2c94d7220/internal/registry/ipam/ippool/strategy.go#L154-L231)), and the served schema lists no values. So no earlier replica refuses the value, and the order of the rollout is the operator's.
-- On a `NextFit` pool, a replica of an earlier version sends the claim to `FindFirstAvailableBlock`. There `selectBlock` gives an unknown strategy its first candidate, the lowest free block. That replica loads the whole address space, as `BestFit` does. It does not refuse another block size. It does not write the position, so the position stays behind, which is safe (section 2).
+- On a `NextFit` pool, a replica of an earlier version sends the claim to `FindFirstAvailableBlock`. There `selectBlock` gives an unknown strategy its first candidate, the lowest free block. That replica loads the whole address space, as `BestFit` does. It refuses another block size by the limits of the pool, if it has [milo-os/ipam#244](https://github.com/milo-os/ipam/pull/244). It does not write the position, so the position stays behind, which is safe (section 2).
 - Set a pool to `NextFit` only after every replica runs a version that knows it. Before a rollback to an earlier version, set each `NextFit` pool back to `FirstFit`. The table stays, and the earlier version does not read it.
 - To undo the change for a pool, set its strategy back to `FirstFit`. Nothing then reads its rows in `ipam_pool_next_address`.
 
@@ -267,19 +277,19 @@ Also:
 - The reproduction of [milo-os/ipam#241](https://github.com/milo-os/ipam/issues/241), on a `NextFit` pool: the fourth claim gets `192.0.2.3/32`, not the freed `192.0.2.1/32`. This test fails on `main`. On a pool whose first address is reserved, the fourth claim gets `192.0.2.4/32`.
 - The position wraps at the end of the pool and skips the held blocks.
 - A herd of claims through many connections on one `NextFit` pool gets distinct blocks, each one after the one before.
-- A delete does not move the position.
+- `TestADeleteLowersTheFloorAndLeavesThePosition`: on a `NextFit` pool, a delete leaves the position row as it was, and the same delete lowers the search floor to the freed block. Section 2 rests on the two rows following these opposite rules.
 - A claim that rolls back leaves the position as it was.
 - A claim that names its address leaves the position as it was.
 - With no row, the first search starts just after the highest claim. A reservation or a carve above that claim does not move the start.
 - A position outside the range gives the lowest free block, and the next position lies inside the range.
-- A carve of the pool's size from a `NextFit` pool takes the lowest free block in every address space. Every position stays as it was. A carve of another size is refused.
+- A carve of the pool's size from a `NextFit` pool takes the lowest free block in every address space. Every position stays as it was. A carve of another size gets the refusal of `checkPoolLimits`.
 - In an IPv6 `/64` pool, five claims that are made and deleted one after the other each get a new address.
-- A `NextFit` pool refuses a claim of another block size, and the error names the size of the pool.
+- On a `NextFit` pool, a claim of another block size gets the 400 `PrefixLengthRejected` of `checkPoolLimits`, and the position stays as it was. `NextFit` adds no refusal of its own (section 4).
 - `FirstFit` pools do not change: `TestReleasingBelowTheFloorMakesTheSpaceReachableAgain` still passes.
 
 **`internal/registry/ipam` (validation).**
 
-- `ippool`: `NextFit` is refused when `minPrefixLength` and `maxPrefixLength` differ, or when either one is not set.
+- `ippool`: `NextFit` is refused when `minPrefixLength` and `maxPrefixLength` differ, or when either one is not set, on create and on update. An update of a `NextFit` pool that makes the limits differ, or unsets one, is refused. An update that sets the strategy back to `FirstFit` and makes them differ in the same write passes.
 
 **Chainsaw e2e (`test/e2e/`).**
 
@@ -289,4 +299,4 @@ Also:
 
 1. **Is `NextFit` the right name?** Kea calls the same order "iterative". `NextFit` sits beside `FirstFit` and `BestFit`, which are the classic names of this family.
 2. **Should `IPPool.status` show the position, read only?** An operator could then see where the order is. The table stays the source, and the status copy is for display only.
-3. **Should validation also check the classes that a `NextFit` pool offers?** A class that allows more than one size could then not use such a pool. The refusal at allocation time catches the same case, but only when a claim arrives.
+3. **Should validation also check the classes that a `NextFit` pool offers?** This document leans towards yes. A class that allows more than one size could then not use such a pool. Without the check, a claim of another size goes to another pool of its class that allows it, or it fails with the 400 of [milo-os/ipam#244](https://github.com/milo-os/ipam/pull/244) and counts in `ipam_allocation_failures_total` with `reason="invalid"`. So the mistake shows only as failed claims, when a claim arrives. The check needs the classes in the `spec.classNames` of the pool, which `validateIPPool` does not read today.
