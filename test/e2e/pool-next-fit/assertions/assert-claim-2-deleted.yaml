@@ -1,0 +1,5 @@
+apiVersion: ipam.miloapis.com/v1alpha1
+kind: IPClaim
+metadata:
+  name: next-fit-claim-2
+  namespace: ($namespace)

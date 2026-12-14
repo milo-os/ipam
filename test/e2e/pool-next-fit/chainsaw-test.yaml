@@ -28,13 +28,7 @@ spec:
         - create:
             file: test-data/pool.yaml
         - assert:
-            resource:
-              apiVersion: ipam.miloapis.com/v1alpha1
-              kind: IPPool
-              metadata:
-                name: next-fit-pool
-              status:
-                phase: Ready
+            file: assertions/assert-pool-ready.yaml
 
     - name: three-claims-in-order
       description: Each claim gets the address after the one before
@@ -42,39 +36,15 @@ spec:
         - create:
             file: test-data/claim-1.yaml
         - assert:
-            resource:
-              apiVersion: ipam.miloapis.com/v1alpha1
-              kind: IPClaim
-              metadata:
-                name: next-fit-claim-1
-                namespace: ($namespace)
-              status:
-                phase: Bound
-                allocatedCIDR: 192.0.2.0/32
+            file: assertions/assert-claim-1-bound.yaml
         - create:
             file: test-data/claim-2.yaml
         - assert:
-            resource:
-              apiVersion: ipam.miloapis.com/v1alpha1
-              kind: IPClaim
-              metadata:
-                name: next-fit-claim-2
-                namespace: ($namespace)
-              status:
-                phase: Bound
-                allocatedCIDR: 192.0.2.1/32
+            file: assertions/assert-claim-2-bound.yaml
         - create:
             file: test-data/claim-3.yaml
         - assert:
-            resource:
-              apiVersion: ipam.miloapis.com/v1alpha1
-              kind: IPClaim
-              metadata:
-                name: next-fit-claim-3
-                namespace: ($namespace)
-              status:
-                phase: Bound
-                allocatedCIDR: 192.0.2.2/32
+            file: assertions/assert-claim-3-bound.yaml
 
     - name: freed-address-goes-last
       description: Delete the second claim; the next claim gets the address after the third
@@ -86,24 +56,11 @@ spec:
               name: next-fit-claim-2
               namespace: ($namespace)
         - error:
-            resource:
-              apiVersion: ipam.miloapis.com/v1alpha1
-              kind: IPClaim
-              metadata:
-                name: next-fit-claim-2
-                namespace: ($namespace)
+            file: assertions/assert-claim-2-deleted.yaml
         - create:
             file: test-data/claim-4.yaml
         - assert:
-            resource:
-              apiVersion: ipam.miloapis.com/v1alpha1
-              kind: IPClaim
-              metadata:
-                name: next-fit-claim-4
-                namespace: ($namespace)
-              status:
-                phase: Bound
-                allocatedCIDR: 192.0.2.3/32
+            file: assertions/assert-claim-4-bound.yaml
 
       finally:
         - script:

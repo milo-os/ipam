@@ -1,0 +1,8 @@
+apiVersion: ipam.miloapis.com/v1alpha1
+kind: IPClaim
+metadata:
+  name: next-fit-claim-1
+  namespace: ($namespace)
+status:
+  phase: Bound
+  allocatedCIDR: 192.0.2.0/32
