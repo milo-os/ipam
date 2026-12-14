@@ -151,33 +151,27 @@ func TestScanFromFloorSkipsWhatItIsToldToSkip(t *testing.T) {
 		{"no floor finds the hole", "", "10.0.0.64/26"},
 		{"floor below the hole finds it", "10.0.0.0", "10.0.0.64/26"},
 		{"floor at the hole finds it", "10.0.0.64", "10.0.0.64/26"},
-		{"floor above the hole misses it, and the pool reads as full", "10.0.0.128", ""},
+		{"floor above the hole misses it, and the pool reads as full", "10.0.0.128", "exhausted"},
 		// NextFit starts its first search at its position, which can lie
 		// outside the range.
 		{"a start below the range searches all of it", "9.255.255.0", "10.0.0.64/26"},
-		{"a start above the range finds nothing", "10.0.1.0", ""},
+		{"a start above the range finds nothing", "10.0.1.0", "exhausted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var floor net.IP
-			if tc.floor != "" {
-				floor = net.ParseIP(tc.floor)
-			}
-			s, err := NewScan(parents, 26, floor)
+			// net.ParseIP("") is nil: no floor.
+			s, err := NewScan(parents, 26, net.ParseIP(tc.floor))
 			if err != nil {
 				t.Fatalf("NewScan: %v", err)
 			}
-			got, _, gotErr := runScan(t, s, existing, 4)
-			if tc.want == "" {
-				if gotErr == nil {
-					t.Fatalf("expected exhaustion above the floor, got %v", got)
-				}
-				return
+			block, _, err := runScan(t, s, existing, 4)
+			got := block.String()
+			if errors.Is(err, ErrPoolExhausted) {
+				got = "exhausted"
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
-			if gotErr != nil {
-				t.Fatalf("unexpected error: %v", gotErr)
-			}
-			if got.String() != tc.want {
-				t.Fatalf("got %v, want %s", got, tc.want)
+			if got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
 			}
 		})
 	}
