@@ -128,8 +128,9 @@ pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`,
 For public addresses, use `NextFit`. It gives out the block after the last block
 that the pool gave, so a freed address goes back into use last. Records outside
 IPAM that still name the address then do not send its traffic to the next
-holder at once. A `NextFit` pool gives out one block size, so set both limits
-to that size:
+holder at once. A `NextFit` pool gives out one block size: IPAM refuses the pool
+unless both limits are set to that size, and it refuses a claim of another
+size. A pool of single IPv4 addresses:
 
 ```sh
 datumctl ipam pool create public-v4 \
@@ -137,6 +138,9 @@ datumctl ipam pool create public-v4 \
   --min-length 32 --max-length 32 \
   --strategy NextFit
 ```
+
+The rule holds on every later update. To give out more than one size, set the
+strategy back to `FirstFit` in the same update that changes the limits.
 
 Set a pool to `NextFit` only after every IPAM replica runs a version that knows
 it. A replica of an earlier version gives a `NextFit` pool's claims the lowest
