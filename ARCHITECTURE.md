@@ -296,7 +296,7 @@ const (
 // AllocationDefaults defines default parameters for CIDR sub-allocation from a prefix.
 type AllocationDefaults struct {
 	// Strategy selects the allocation algorithm.
-	// Valid values: BestFit, FirstFit, LeastUtilized.
+	// Valid values: BestFit, FirstFit, LeastUtilized, NextFit.
 	// Defaults to BestFit.
 	Strategy AllocationStrategy
 

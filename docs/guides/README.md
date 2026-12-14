@@ -22,7 +22,7 @@ need one sooner:
 
 - **Designing an address plan** — root vs. child pools, hierarchical delegation,
   `--min-length`/`--max-length` bounds, and choosing an allocation strategy
-  (`FirstFit` / `BestFit` / `LeastUtilized`).
+  (`FirstFit` / `BestFit` / `LeastUtilized` / `NextFit`).
 - **Automating IPAM in scripts and CI** — machine output (`-o json|yaml|name`),
   `--quiet`, idempotent claims (`--name`), `--dry-run`, and the stable exit-code
   contract.
