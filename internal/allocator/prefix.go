@@ -61,7 +61,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 	// reads its NextFit position, in one round trip, in that order. One naming
 	// its address searches nothing and needs neither.
 	searching := req.Address == ""
-	pool, read, err := lockPoolAndFloor(ctx, tx, poolKey, req.ScopeDigest, searching)
+	pool, floorAndPosition, err := lockPoolFloorAndPosition(ctx, tx, poolKey, req.ScopeDigest, searching)
 	if err != nil {
 		return "", err
 	}
@@ -95,7 +95,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 		ctx, fbSpan = tracing.Tracer().Start(ctx, tracing.SpanFindBlock)
 		fbSpan.SetAttributes(attribute.String(tracing.AttrStrategy, string(strategy)))
 
-		cidr, writes, err = findClaimBlock(ctx, tx, req, parents, strategy, read)
+		cidr, writes, err = findClaimBlock(ctx, tx, req, parents, strategy, floorAndPosition)
 		if err != nil {
 			if errors.Is(err, allocation.ErrPoolExhausted) {
 				fbSpan.SetAttributes(attribute.Bool(tracing.AttrExhausted, true))
@@ -125,18 +125,18 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 	return cidr.String(), nil
 }
 
-// lockPoolAndFloor locks the pool row and returns it decoded, as
-// lockAndDecodeIPPool does. With withFloor it also locks and reads the search
-// floor of scopeDigest in the same round trip, queued after the pool so the
-// locks are taken in the order every caller takes them (see findBlock), and
-// then reads the NextFit position of scopeDigest.
+// lockPoolFloorAndPosition locks the pool row and returns it decoded, as
+// lockAndDecodeIPPool does. For a claim that is searching, it also locks and
+// reads the search floor of scopeDigest in the same round trip, queued after
+// the pool so the locks are taken in the order every caller takes them (see
+// findBlock), and then reads the NextFit position of scopeDigest.
 //
 // The floor is locked, and the position read, before the pool's strategy is
 // known. A pool whose strategy does not use them holds a lock nothing else
 // contends for: every writer of a pool's floors and positions, and every
 // delete that lowers a floor, holds the pool's lock first.
-func lockPoolAndFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, withFloor bool) (*ipamv1alpha1.IPPool, searchRead, error) {
-	if !withFloor || scopeDigest == spaceAll {
+func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, searching bool) (*ipamv1alpha1.IPPool, searchRead, error) {
+	if !searching || scopeDigest == spaceAll {
 		pool, err := lockAndDecodeIPPool(ctx, tx, poolKey)
 		return pool, searchRead{}, err
 	}
@@ -167,24 +167,26 @@ func lockPoolAndFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest strin
 }
 
 // findClaimBlock is findBlock for a claim or a child pool's carve, whose floor
-// and position lockPoolAndFloor has already read. The writes the search earns
-// are returned rather than sent, for writeAllocation to send with the other
-// writes. A carve searches a NextFit pool as FirstFit (see PrefixRequest.Carve).
-func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents []net.IPNet, strategy allocation.Strategy, read searchRead) (*net.IPNet, searchWrites, error) {
+// and position lockPoolFloorAndPosition has already read. The writes the
+// search earns are returned rather than sent, for writeAllocation to send with
+// the other writes. A carve searches a NextFit pool as FirstFit (see
+// PrefixRequest.Carve).
+func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents []net.IPNet, strategy allocation.Strategy, floorAndPosition searchRead) (*net.IPNet, searchWrites, error) {
 	poolKey, scopeDigest, prefixLen := req.PoolKey, req.ScopeDigest, req.PrefixLen
-	if strategy == allocation.NextFit && scopeDigest != spaceAll && !req.Carve {
-		return findNextFitBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, read)
-	}
-	if (strategy != "" && strategy != allocation.FirstFit && strategy != allocation.NextFit) || scopeDigest == spaceAll {
+	if !usesBoundedScan(strategy) || scopeDigest == spaceAll {
 		cidr, err := findBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, strategy)
 		return cidr, searchWrites{}, err
 	}
-	cidr, raise, err := firstFitClaimBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, read.floor)
+	if strategy == allocation.NextFit && !req.Carve {
+		return findNextFitBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, floorAndPosition)
+	}
+	cidr, raise, err := firstFitClaimBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, floorAndPosition.floor)
 	return cidr, searchWrites{raise: raise}, err
 }
 
 // firstFitClaimBlock is the bounded first-fit search of a claim, from the
-// floor lockPoolAndFloor read. It seeds the floor when the space has none.
+// floor lockPoolFloorAndPosition read. It seeds the floor when the space has
+// none.
 func firstFitClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, floor floorRead) (*net.IPNet, *floorRaise, error) {
 	observed, err := seededSearchFloor(ctx, tx, poolKey, scopeDigest, parents[0].IP, floor)
 	if err != nil {
@@ -219,14 +221,8 @@ func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ip
 	b.Queue(insertAllocationSQL, insertAllocationArgs(req, cidr)...)
 	b.Queue(writeConsumedSQL, req.PoolKey, consumed.String())
 	b.Queue(updateObjectSQL, updateObjectArgs(req.PoolKey, poolData)...)
-	var raiseSQL string
-	var raiseArgs []any
-	raising := false
-	if writes.raise != nil {
-		raiseSQL, raiseArgs, raising = writes.raise.statement()
-		if raising {
-			b.Queue(raiseSQL, raiseArgs...)
-		}
+	if raiseSQL, raiseArgs, raising := writes.raiseStatement(); raising {
+		b.Queue(raiseSQL, raiseArgs...)
 	}
 	if writes.next != nil {
 		b.Queue(writePositionSQL, req.PoolKey, req.ScopeDigest, writes.next.String())
@@ -235,14 +231,14 @@ func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ip
 	// Close on every path before the caller rolls back, which is the only
 	// statement a failed batch leaves valid; its repeated error is discarded.
 	defer func() { _ = br.Close() }()
-	return readAllocationWrites(br, req, cidr, writes, raising)
+	return readAllocationWrites(br, req, cidr, writes)
 }
 
 // readAllocationWrites reads writeAllocation's results in order and stops at
 // the first error. A failed batch repeats its first error on every later
 // result, with the same SQLSTATE and constraint, so only the first is
 // classified, by its position, the way the statement sent alone was.
-func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, writes searchWrites, raising bool) error {
+func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, writes searchWrites) error {
 	if _, err := br.Exec(); err != nil {
 		return insertAllocationError(req, cidr, err)
 	}
@@ -252,7 +248,7 @@ func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, w
 	if _, err := scanUpdateObject(br.QueryRow(), req.PoolKey); err != nil {
 		return fmt.Errorf("update pool capacity after allocation: write pool: %w", err)
 	}
-	if raising {
+	if _, _, raising := writes.raiseStatement(); raising {
 		if _, err := br.Exec(); err != nil {
 			return writes.raise.wrap(err)
 		}
@@ -1059,6 +1055,13 @@ func utilizationPercent(total, consumed *big.Int) float64 {
 	return math.Round(pct*100*10000) / 10000
 }
 
+// usesBoundedScan reports whether strategy searches with the bounded scan:
+// FirstFit, the default, and NextFit. The other strategies load the whole
+// address space (see findBlock).
+func usesBoundedScan(strategy allocation.Strategy) bool {
+	return strategy == "" || strategy == allocation.FirstFit || strategy == allocation.NextFit
+}
+
 // findBlock chooses the block to hand out within one address space.
 //
 // Both strategy paths search under scopeDigest, so a pool whose strategy
@@ -1074,7 +1077,7 @@ func utilizationPercent(total, consumed *big.Int) float64 {
 // NextFit searches as FirstFit does here. A claim's NextFit search goes
 // through findClaimBlock; this one is a carve's, which has no position.
 func findBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy) (*net.IPNet, error) {
-	if strategy != "" && strategy != allocation.FirstFit && strategy != allocation.NextFit {
+	if !usesBoundedScan(strategy) {
 		existing, err := loadAllocationsInSpace(ctx, tx, poolKey, scopeDigest)
 		if err != nil {
 			return nil, err

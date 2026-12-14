@@ -61,6 +61,15 @@ type searchWrites struct {
 	next  net.IP      // the NextFit position for the next search, or nil
 }
 
+// raiseStatement is the floor raise's SQL, or ok false when there is nothing
+// to write.
+func (w searchWrites) raiseStatement() (sql string, args []any, ok bool) {
+	if w.raise == nil {
+		return "", nil, false
+	}
+	return w.raise.statement()
+}
+
 // findNextFitBlock is findClaimBlock for a NextFit pool.
 //
 // The first search runs from the position to the end of the range. It did not
