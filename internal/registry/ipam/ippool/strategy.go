@@ -204,24 +204,7 @@ func validateIPPool(p *ipam.IPPool) field.ErrorList {
 		}
 	}
 
-	if p.Spec.Allocation.MinPrefixLength > 0 && p.Spec.Allocation.MaxPrefixLength > 0 &&
-		p.Spec.Allocation.MinPrefixLength > p.Spec.Allocation.MaxPrefixLength {
-		allErrs = append(allErrs, field.Invalid(
-			specPath.Child("allocation"), p.Spec.Allocation,
-			"minPrefixLength must be <= maxPrefixLength",
-		))
-	}
-	// NextFit leaves the gaps behind its position. Blocks of more than one size
-	// would fragment the pool, so a NextFit pool gives out one size, and its
-	// limits enforce it (docs/enhancements/241-next-address-order.md).
-	if p.Spec.Allocation.Strategy == ipam.NextFit &&
-		(p.Spec.Allocation.MinPrefixLength == 0 ||
-			p.Spec.Allocation.MinPrefixLength != p.Spec.Allocation.MaxPrefixLength) {
-		allErrs = append(allErrs, field.Invalid(
-			specPath.Child("allocation"), p.Spec.Allocation,
-			"strategy NextFit needs minPrefixLength and maxPrefixLength set and equal: a NextFit pool gives out one block size",
-		))
-	}
+	allErrs = append(allErrs, validateAllocation(p.Spec.Allocation, specPath.Child("allocation"))...)
 
 	allErrs = append(allErrs, ipamvalidation.Reservations(
 		p.Spec.Reservations, familyForValidation(p), specPath.Child("reservations"))...)
@@ -234,6 +217,23 @@ func validateIPPool(p *ipam.IPPool) field.ErrorList {
 			[]string{"", "platform", "consumer", "shared"}))
 	}
 
+	return allErrs
+}
+
+// validateAllocation checks a pool's spec.allocation: its minimum is not above
+// its maximum, and a NextFit pool gives out one block size.
+func validateAllocation(a ipam.AllocationSpec, path *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+	if a.MinPrefixLength > 0 && a.MaxPrefixLength > 0 && a.MinPrefixLength > a.MaxPrefixLength {
+		allErrs = append(allErrs, field.Invalid(path, a, "minPrefixLength must be <= maxPrefixLength"))
+	}
+	// NextFit leaves the gaps behind its position. Blocks of more than one size
+	// would fragment the pool, so both limits must name the one size
+	// (docs/enhancements/241-next-address-order.md).
+	if a.Strategy == ipam.NextFit && (a.MinPrefixLength == 0 || a.MinPrefixLength != a.MaxPrefixLength) {
+		allErrs = append(allErrs, field.Invalid(path, a,
+			"strategy NextFit needs minPrefixLength and maxPrefixLength set and equal: a NextFit pool gives out one block size"))
+	}
 	return allErrs
 }
 
