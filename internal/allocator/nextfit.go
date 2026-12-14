@@ -113,12 +113,15 @@ func nextFitStart(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, p
 
 // highestClaim returns the highest block a claim holds in the space. It reads
 // idx_ipam_cidr_alloc_pool_addr backwards and stops at the first claim of the
-// space; the index carries purpose and scope_digest, so no new index is
-// needed.
+// space. The index carries purpose and scope_digest, so the filter on them
+// reads the index alone.
 //
 // A child pool made with spec.parentPoolRef holds a row of purpose 'Claim'
 // too. It is a carve, so it does not count: its allocation_key names an
 // IPPool object, the test 002_class_model.sql tells a carve from a claim by.
+// The index does not carry allocation_key, so each row of purpose 'Claim' the
+// read reaches costs a read of its table row and a probe of ipam_objects. The
+// read runs only for a space with no position row, so no new index is needed.
 func highestClaim(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string) (net.IPNet, bool, error) {
 	blocks, err := queryAllocationCIDRs(ctx, tx,
 		`SELECT host(a.allocated_cidr) || '/' || masklen(a.allocated_cidr)
