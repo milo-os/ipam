@@ -135,6 +135,7 @@ func (r *AllocatingIPPoolREST) carveStranded(ctx context.Context, pool *ipam.IPP
 		IPFamily:      ipFamily,
 		ClaimKey:      childKey,
 		AllocationKey: childKey,
+		Carve:         true,
 	})
 	if err != nil {
 		_ = tx.Rollback(ctx)
