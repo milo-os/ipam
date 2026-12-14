@@ -226,7 +226,8 @@ func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ip
 	b.Queue(insertAllocationSQL, insertAllocationArgs(req, cidr)...)
 	b.Queue(writeConsumedSQL, req.PoolKey, consumed.String())
 	b.Queue(updateObjectSQL, updateObjectArgs(req.PoolKey, poolData)...)
-	if raiseSQL, raiseArgs, raising := writes.raiseStatement(); raising {
+	if writes.raises() {
+		raiseSQL, raiseArgs, _ := writes.raise.statement()
 		b.Queue(raiseSQL, raiseArgs...)
 	}
 	if writes.next != nil {
@@ -253,7 +254,7 @@ func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, w
 	if _, err := scanUpdateObject(br.QueryRow(), req.PoolKey); err != nil {
 		return fmt.Errorf("update pool capacity after allocation: write pool: %w", err)
 	}
-	if _, _, raising := writes.raiseStatement(); raising {
+	if writes.raises() {
 		if _, err := br.Exec(); err != nil {
 			return writes.raise.wrap(err)
 		}
