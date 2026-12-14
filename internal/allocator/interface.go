@@ -127,8 +127,14 @@ type PrefixRequest struct {
 
 	// Carve marks the block as a child pool's carve out of the pool. Its
 	// search treats NextFit as FirstFit, as carveFromPool's does, so it takes
-	// the lowest free block and moves no NextFit position.
+	// the lowest free block and reads and writes no NextFit position.
 	Carve bool
+}
+
+// searches reports whether the pool's strategy chooses the block. A request
+// that names its Address searches nothing.
+func (r PrefixRequest) searches() bool {
+	return r.Address == ""
 }
 
 // PrefixAllocator atomically reserves a sub-CIDR from an IPPool.

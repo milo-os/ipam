@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"go.miloapis.com/ipam/internal/scope"
@@ -379,6 +380,79 @@ func TestACarveFromANextFitPoolTakesTheLowestFreeBlock(t *testing.T) {
 		t.Errorf("claim-f got %s, want 192.0.2.5/32: the carve moved the position", got)
 	}
 }
+
+// A child pool made with spec.parentPoolRef carves through AllocatePrefix. Its
+// search treats NextFit as FirstFit, so it reads and writes no position: no
+// statement it sends names the position's table.
+func TestAChildPoolCarveReadsAndWritesNoNextFitPosition(t *testing.T) {
+	rec := &statementRecorder{}
+	db := testdb.Pool(t, func(c *pgxpool.Config) { c.ConnConfig.Tracer = rec })
+	pool := seedNextFitPool(t, db, "nextfit-child-carve", "192.0.2.0/29", 32, nil)
+	pool.claim(t, db, "claim-a")
+
+	rec.start()
+	_, err := claimAddress(t, db, PrefixRequest{
+		PoolKey: pool.key, PrefixLen: 32, ClaimKey: "child-pool", Carve: true,
+	})
+	sent := rec.stop()
+	if err != nil {
+		t.Fatalf("carve: %v", err)
+	}
+	for _, sql := range sent {
+		if strings.Contains(sql, "ipam_pool_next_address") {
+			t.Errorf("the carve sent %q", sql)
+		}
+	}
+}
+
+// statementRecorder is a pgx tracer that records the text of every statement
+// sent while it is on, alone or in a batch.
+type statementRecorder struct {
+	mu   sync.Mutex
+	on   bool
+	sent []string
+}
+
+func (r *statementRecorder) start() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.on, r.sent = true, nil
+}
+
+func (r *statementRecorder) stop() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.on = false
+	return r.sent
+}
+
+func (r *statementRecorder) record(sql string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.on {
+		r.sent = append(r.sent, sql)
+	}
+}
+
+func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	r.record(d.SQL)
+	return ctx
+}
+
+func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceBatchStart records every queued statement, read or not: pgx reports a
+// batched statement only here, never through TraceQueryStart.
+func (r *statementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceBatchStartData) context.Context {
+	for _, q := range d.Batch.QueuedQueries {
+		r.record(q.SQL)
+	}
+	return ctx
+}
+
+func (r *statementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *statementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A /64 holds 2^64 addresses, so the order does not come back to the start in
 // practice, and a freed IPv6 address does not come back at all. FirstFit gives
