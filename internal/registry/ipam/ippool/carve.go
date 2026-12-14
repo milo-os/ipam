@@ -129,14 +129,7 @@ func (r *AllocatingIPPoolREST) carveStranded(ctx context.Context, pool *ipam.IPP
 
 	// AllocatePrefix locks the parent first; the child's row is locked after
 	// it, which is the ancestor-first order every multi-pool writer takes.
-	cidr, err := r.allocator.AllocatePrefix(ctx, tx, allocator.PrefixRequest{
-		PoolKey:       parentKey,
-		PrefixLen:     pool.Spec.PrefixLength,
-		IPFamily:      ipFamily,
-		ClaimKey:      childKey,
-		AllocationKey: childKey,
-		Carve:         true,
-	})
+	cidr, err := r.allocator.AllocatePrefix(ctx, tx, childCarveRequest(parentKey, childKey, pool, ipFamily))
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		if registryerrors.IsUniqueViolation(err, registryerrors.HolderConstraint) {
