@@ -60,8 +60,8 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 	// A claim that searches takes the pool's lock and its search floor's, and
 	// reads its NextFit position, in one round trip, in that order. One naming
 	// its address searches nothing and needs neither.
-	searching := req.Address == ""
-	pool, floorAndPosition, err := lockPoolFloorAndPosition(ctx, tx, poolKey, req.ScopeDigest, searching)
+	searching := req.searches()
+	pool, floorAndPosition, err := lockPoolFloorAndPosition(ctx, tx, req)
 	if err != nil {
 		return "", err
 	}
@@ -126,17 +126,19 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 }
 
 // lockPoolFloorAndPosition locks the pool row and returns it decoded, as
-// lockAndDecodeIPPool does. For a claim that is searching, it also locks and
-// reads the search floor of scopeDigest in the same round trip, queued after
-// the pool so the locks are taken in the order every caller takes them (see
-// findBlock), and then reads the NextFit position of scopeDigest.
+// lockAndDecodeIPPool does. For a request that searches, it also locks and
+// reads the search floor of its address space in the same round trip, queued
+// after the pool so the locks are taken in the order every caller takes them
+// (see findBlock), and then reads the NextFit position of the space. A carve
+// reads no position: its search treats NextFit as FirstFit.
 //
 // The floor is locked, and the position read, before the pool's strategy is
 // known. A pool whose strategy does not use them holds a lock nothing else
 // contends for: every writer of a pool's floors and positions, and every
 // delete that lowers a floor, holds the pool's lock first.
-func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, searching bool) (*ipamv1alpha1.IPPool, searchRead, error) {
-	if !searching || scopeDigest == spaceAll {
+func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest) (*ipamv1alpha1.IPPool, searchRead, error) {
+	poolKey, scopeDigest := req.PoolKey, req.ScopeDigest
+	if !req.searches() || scopeDigest == spaceAll {
 		pool, err := lockAndDecodeIPPool(ctx, tx, poolKey)
 		return pool, searchRead{}, err
 	}
@@ -144,7 +146,9 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, poolKey, scopeDige
 	b := &pgx.Batch{}
 	b.Queue(lockPoolSQL, poolKey)
 	b.Queue(lockSearchFloorSQL, poolKey, scopeDigest)
-	b.Queue(readPositionSQL, poolKey, scopeDigest)
+	if !req.Carve {
+		b.Queue(readPositionSQL, poolKey, scopeDigest)
+	}
 	br := tx.SendBatch(ctx, b)
 	defer func() { _ = br.Close() }()
 
@@ -152,18 +156,19 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, poolKey, scopeDige
 	if err != nil {
 		return nil, searchRead{}, err
 	}
-	floor, err := scanSearchFloor(br.QueryRow(), poolKey)
-	if err != nil {
+	read := searchRead{}
+	if read.floor, err = scanSearchFloor(br.QueryRow(), poolKey); err != nil {
 		return nil, searchRead{}, err
 	}
-	position, err := scanPosition(br.QueryRow(), poolKey)
-	if err != nil {
-		return nil, searchRead{}, err
+	if !req.Carve {
+		if read.position, err = scanPosition(br.QueryRow(), poolKey); err != nil {
+			return nil, searchRead{}, err
+		}
 	}
 	if err := br.Close(); err != nil {
 		return nil, searchRead{}, fmt.Errorf("lock pool row: %w", err)
 	}
-	return pool, searchRead{floor: floor, position: position}, nil
+	return pool, read, nil
 }
 
 // findClaimBlock is findBlock for a claim or a child pool's carve, whose floor
