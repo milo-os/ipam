@@ -332,3 +332,132 @@ func readPosition(t *testing.T, db *pgxpool.Pool, poolKey string) string {
 	}
 	return next
 }
+
+// With no position row, as in a pool switched from FirstFit, the first search
+// starts just after the highest claim. A reservation and a carve above that
+// claim do not count: the order does not give them. FirstFit gives claim-d the
+// freed 192.0.2.1/32; a start after the carve at the end of the range would
+// wrap and give it too.
+func TestWithNoPositionTheSearchStartsAfterTheHighestClaim(t *testing.T) {
+	db := testdb.Pool(t)
+	poolKey := seedPool(t, db, "nextfit-no-row", "192.0.2.0/29")
+	for _, c := range []string{"claim-a", "claim-b", "claim-c"} {
+		allocate(t, db, poolKey, c, 32)
+	}
+	release(t, db, "claim-b")
+	withhold(t, db, poolKey, "reserved-6", "192.0.2.6/32", "Reservation")
+	withhold(t, db, poolKey, "carved-7", "192.0.2.7/32", "PoolCarve")
+	pool := switchToNextFit(t, db, poolKey, 32)
+
+	if got := pool.claim(t, db, "claim-d"); got != "192.0.2.3/32" {
+		t.Errorf("claim-d got %s, want 192.0.2.3/32, the address after the highest claim", got)
+	}
+}
+
+// Any position is safe. One outside the range, below or above it, gives the
+// lowest free block, and the position after it lies inside the range: the
+// next claim gets the block after it, not the address freed meanwhile, which
+// FirstFit gives.
+func TestAPositionOutsideTheRangeRecovers(t *testing.T) {
+	for _, tc := range []struct{ name, position string }{
+		{"below the range", "192.0.1.200"},
+		{"above the range", "192.0.2.200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testdb.Pool(t)
+			pool := seedNextFitPool(t, db, "nextfit-outside", "192.0.2.0/29", 32, nil)
+			for _, c := range []string{"claim-a", "claim-b", "claim-c"} {
+				pool.claim(t, db, c)
+			}
+			release(t, db, "claim-b")
+			setPosition(t, db, pool.key, tc.position)
+
+			if got := pool.claim(t, db, "claim-d"); got != "192.0.2.1/32" {
+				t.Fatalf("claim-d got %s, want 192.0.2.1/32, the lowest free block", got)
+			}
+			release(t, db, "claim-a")
+			if got := pool.claim(t, db, "claim-e"); got != "192.0.2.3/32" {
+				t.Errorf("claim-e got %s, want 192.0.2.3/32, after the block claim-d got", got)
+			}
+		})
+	}
+}
+
+// A carve takes a block for a child pool out of every address space at once,
+// so it has no position: it takes the lowest block free in every space, as
+// FirstFit does, and moves no position. A NextFit search would carve
+// 192.0.2.5/32.
+func TestACarveFromANextFitPoolTakesTheLowestFreeBlock(t *testing.T) {
+	db := testdb.Pool(t)
+	ctx := context.Background()
+	pool := seedNextFitPool(t, db, "nextfit-carve", "192.0.2.0/29", 32, nil)
+	for _, c := range []string{"claim-a", "claim-b", "claim-c", "claim-d", "claim-e"} {
+		pool.claim(t, db, c)
+	}
+	for _, c := range []string{"claim-b", "claim-c", "claim-d"} {
+		release(t, db, c)
+	}
+	// Another space holds 192.0.2.0/32 and 192.0.2.1/32.
+	other := spaceOf("net-b")
+	allocateInSpace(t, db, pool.key, "other-a", other, 32)
+	allocateInSpace(t, db, pool.key, "other-b", other, 32)
+
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	block, err := carveFromPool(ctx, tx, pool.key, 32, poolCarve{
+		AllocationKey: "child-pool", ClassName: "child",
+		ScopeDigest: scope.PoolDigest(scope.PoolTenancy{Owner: testProject}, nil),
+		IPFamily:    "IPv4", OwnerProject: testProject,
+	})
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("carve: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if block.String() != "192.0.2.2/32" {
+		t.Fatalf("carve took %s, want 192.0.2.2/32, the lowest block free in every space", block)
+	}
+
+	// Had the carve moved the position to 192.0.2.3, the claim would get it.
+	if got := pool.claim(t, db, "claim-f"); got != "192.0.2.5/32" {
+		t.Errorf("claim-f got %s, want 192.0.2.5/32: the carve moved the position", got)
+	}
+}
+
+// A /64 holds 2^64 addresses, so the order does not come back to the start in
+// practice, and a freed IPv6 address does not come back at all. FirstFit gives
+// each short-lived claim 2001:db8:0:1000::3.
+func TestEachShortLivedIPv6ClaimGetsANewAddress(t *testing.T) {
+	db := testdb.Pool(t)
+	pool := seedNextFitPool(t, db, "nextfit-ipv6", "2001:db8:0:1000::/64", 128, nil)
+	for _, c := range []string{"claim-a", "claim-b", "claim-c"} {
+		pool.claim(t, db, c)
+	}
+
+	for i, want := range []string{"::3", "::4", "::5", "::6", "::7"} {
+		claim := "short-" + itoa(i)
+		if got := pool.claim(t, db, claim); got != "2001:db8:0:1000"+want+"/128" {
+			t.Fatalf("%s got %s, want 2001:db8:0:1000%s/128", claim, got, want)
+		}
+		release(t, db, claim)
+	}
+	if got := pool.claim(t, db, "claim-d"); got != "2001:db8:0:1000::8/128" {
+		t.Errorf("claim-d got %s, want 2001:db8:0:1000::8/128", got)
+	}
+}
+
+// setPosition writes the NextFit position of the pool's default address space.
+func setPosition(t *testing.T, db *pgxpool.Pool, poolKey, next string) {
+	t.Helper()
+	if _, err := db.Exec(context.Background(),
+		`INSERT INTO ipam_pool_next_address (pool_key, scope_digest, next_address)
+		 VALUES ($1, $2, $3::inet)
+		 ON CONFLICT (pool_key, scope_digest) DO UPDATE SET next_address = EXCLUDED.next_address`,
+		poolKey, scope.EmptyAddressSpaceDigest(), next); err != nil {
+		t.Fatalf("set position: %v", err)
+	}
+}
