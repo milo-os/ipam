@@ -74,9 +74,10 @@ func TestANextFitPoolIsCreatedOnlyWithOneBlockSize(t *testing.T) {
 	}
 }
 
-// The rule holds on update too: a write that leaves a pool on NextFit with
-// limits that differ, or unset, is refused. A write that also sets the pool
-// back to FirstFit passes, so an operator leaves NextFit in one step.
+// The rule holds on update too: a write that leaves or puts a pool on NextFit
+// with limits that differ, or with one unset, is refused. A write that also
+// sets the pool back to FirstFit passes, so an operator leaves NextFit in one
+// step.
 func TestANextFitPoolKeepsOneBlockSizeOnUpdate(t *testing.T) {
 	s := newPostgresPoolStorage(t, testdb.Pool(t))
 	ctx := poolCtx("tenant-a")
@@ -107,7 +108,9 @@ func TestANextFitPoolKeepsOneBlockSizeOnUpdate(t *testing.T) {
 		{"limits-differ", "next", 28, 32},
 		{"minimum-unset", "next", 0, 32},
 		{"maximum-unset", "next", 32, 0},
-		{"switch-to-next-fit", "first", 24, 28},
+		{"switch-to-next-fit-limits-differ", "first", 24, 28},
+		{"switch-to-next-fit-minimum-unset", "first", 0, 28},
+		{"switch-to-next-fit-maximum-unset", "first", 24, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			expectOneSizeRefusal(t, update(tc.pool, ipam.NextFit, tc.minLen, tc.maxLen))

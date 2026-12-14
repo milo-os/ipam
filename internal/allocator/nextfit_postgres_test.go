@@ -2,18 +2,14 @@ package allocator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"go.miloapis.com/ipam/internal/scope"
-	"go.miloapis.com/ipam/internal/tenant"
 	"go.miloapis.com/ipam/internal/testdb"
 	ipamv1alpha1 "go.miloapis.com/ipam/pkg/apis/ipam/v1alpha1"
 )
@@ -29,62 +25,21 @@ type nextFitPool struct {
 // maxPrefixLength are both prefixLen. reservations may be nil.
 func seedNextFitPool(t *testing.T, db *pgxpool.Pool, name, cidr string, prefixLen int, reservations *ipamv1alpha1.ReservationSpec) nextFitPool {
 	t.Helper()
-	family := ipamv1alpha1.IPv4
-	if strings.Contains(cidr, ":") {
-		family = ipamv1alpha1.IPv6
-	}
-	obj := &ipamv1alpha1.IPPool{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "ipam.miloapis.com/v1alpha1", Kind: "IPPool"},
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: ipamv1alpha1.IPPoolSpec{
-			CIDR: cidr, IPFamily: family,
-			Allocation: ipamv1alpha1.AllocationSpec{
-				MinPrefixLength: prefixLen, MaxPrefixLength: prefixLen,
-				Strategy: ipamv1alpha1.NextFit,
-			},
-			Reservations: reservations,
-		},
-		Status: ipamv1alpha1.IPPoolStatus{
-			Phase: ipamv1alpha1.PoolReady, AllocatedCIDR: cidr, IPFamily: family,
-		},
-	}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		t.Fatalf("marshal pool: %v", err)
-	}
-	key := tenant.Identity{Name: testProject}.ResourceKey("ippools", name)
-	if _, err := db.Exec(context.Background(),
-		`INSERT INTO ipam_objects (key, kind, name, data) VALUES ($1,'IPPool',$2,$3)`,
-		key, name, data); err != nil {
-		t.Fatalf("seed pool: %v", err)
-	}
-	return nextFitPool{key: key, prefixLen: prefixLen, family: family}
+	key := seedPool(t, db, name, cidr, func(spec *ipamv1alpha1.IPPoolSpec) {
+		spec.Allocation = ipamv1alpha1.AllocationSpec{
+			MinPrefixLength: prefixLen, MaxPrefixLength: prefixLen,
+			Strategy: ipamv1alpha1.NextFit,
+		}
+		spec.Reservations = reservations
+	})
+	return nextFitPool{key: key, prefixLen: prefixLen, family: familyOf(cidr)}
 }
 
 // claim allocates one block of the pool's size and commits it. It returns ""
 // when the pool is exhausted.
 func (p nextFitPool) claim(t *testing.T, db *pgxpool.Pool, claim string) string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	cidr, err := NewPostgresPrefixAllocator().AllocatePrefix(ctx, tx, PrefixRequest{
-		PoolKey: p.key, PrefixLen: p.prefixLen, IPFamily: string(p.family),
-		ClaimKey: claim, AllocationKey: claim, OwnerProject: testProject,
-	})
-	if err != nil {
-		_ = tx.Rollback(ctx)
-		if errors.Is(err, ErrPoolExhausted) {
-			return ""
-		}
-		t.Fatalf("allocate %s: %v", claim, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return cidr
+	return allocateFamily(t, db, p.family, p.key, claim, p.prefixLen)
 }
 
 // The reproduction of milo-os/ipam#241, on a NextFit pool. FirstFit gives the
@@ -316,21 +271,18 @@ func switchToNextFit(t *testing.T, db *pgxpool.Pool, poolKey string, prefixLen i
 }
 
 // readPosition returns the NextFit position of the pool's default address
-// space, or "<none>".
+// space, or "<none>". It reads the row as a claim's search does.
 func readPosition(t *testing.T, db *pgxpool.Pool, poolKey string) string {
 	t.Helper()
-	var next string
-	err := db.QueryRow(context.Background(),
-		`SELECT host(next_address) FROM ipam_pool_next_address
-		  WHERE pool_key = $1 AND scope_digest = $2`,
-		poolKey, scope.EmptyAddressSpaceDigest()).Scan(&next)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "<none>"
-	}
+	read, err := scanPosition(db.QueryRow(context.Background(), readPositionSQL,
+		poolKey, scope.EmptyAddressSpaceDigest()), poolKey)
 	if err != nil {
 		t.Fatalf("read position: %v", err)
 	}
-	return next
+	if !read.found {
+		return "<none>"
+	}
+	return read.next.String()
 }
 
 // With no position row, as in a pool switched from FirstFit, the first search
@@ -450,13 +402,88 @@ func TestEachShortLivedIPv6ClaimGetsANewAddress(t *testing.T) {
 	}
 }
 
-// setPosition writes the NextFit position of the pool's default address space.
+// Each address space has its own position, so spaces that fill independently
+// keep independent orders. With one position for the pool, b-1 would start
+// after a-3 and get 192.0.2.3/32. FirstFit gives a-4 the freed 192.0.2.1/32.
+func TestEachAddressSpaceHasItsOwnNextFitPosition(t *testing.T) {
+	db := testdb.Pool(t)
+	pool := seedNextFitPool(t, db, "nextfit-spaces", "192.0.2.0/29", 32, nil)
+	netA, netB := spaceOf("net-a"), spaceOf("net-b")
+	for _, c := range []string{"a-1", "a-2", "a-3"} {
+		allocateInSpace(t, db, pool.key, c, netA, 32)
+	}
+	release(t, db, "a-2")
+
+	for _, step := range []struct{ claim, space, want string }{
+		{"b-1", netB, "192.0.2.0/32"},
+		{"a-4", netA, "192.0.2.3/32"},
+		{"b-2", netB, "192.0.2.1/32"},
+	} {
+		if got := allocateInSpace(t, db, pool.key, step.claim, step.space, 32); got != step.want {
+			t.Fatalf("%s got %s, want %s", step.claim, got, step.want)
+		}
+	}
+}
+
+// A retained allocation stays held (milo-os/ipam#107), and the order skips it
+// as it skips any held block. When claim-f searches, the position is on the
+// retained 10.80.1.0/24, so claim-f gets the next free block. FirstFit gives
+// claim-f the freed 10.80.0.0/24.
+func TestTheNextFitOrderSkipsARetainedBlock(t *testing.T) {
+	db := testdb.Pool(t)
+	pool := seedNextFitPool(t, db, "nextfit-retained", "10.80.0.0/22", 24, nil)
+	pool.claim(t, db, "claim-a")
+	allocateWithPolicy(t, db, pool.key, "claim-b", "alloc-b", ipamv1alpha1.ReclaimRetain)
+	pool.claim(t, db, "claim-c")
+	pool.claim(t, db, "claim-d")
+	// The order wraps: claim-e gets the freed first block, and the position
+	// moves to claim-b's block.
+	release(t, db, "claim-a")
+	pool.claim(t, db, "claim-e")
+	releaseRetained(t, db, "claim-b")
+	release(t, db, "claim-c")
+	release(t, db, "claim-e")
+
+	for _, step := range []struct{ claim, want string }{
+		{"claim-f", "10.80.2.0/24"},
+		{"claim-g", "10.80.0.0/24"},
+		{"claim-h", ""},
+	} {
+		if got := pool.claim(t, db, step.claim); got != step.want {
+			t.Fatalf("%s got %q, want %q: the retained 10.80.1.0/24 must stay held", step.claim, got, step.want)
+		}
+	}
+}
+
+// A retained block whose lease ends goes back into use when the position
+// reaches it, as any freed block does. FirstFit gives claim-d the released
+// 10.80.0.0/24 (TestEnforceReleasesADueAllocationAndReissuesItsAddress).
+func TestABlockWhoseLeaseEndsWaitsForTheNextFitPosition(t *testing.T) {
+	db := testdb.Pool(t)
+	pool := seedNextFitPool(t, db, "nextfit-lease", "10.80.0.0/22", 24, nil)
+	retain(t, db, pool.key, "claim-a", "alloc-a")
+	pool.claim(t, db, "claim-b")
+	pool.claim(t, db, "claim-c")
+	makeDue(t, db, "alloc-a")
+	if res := sweep(t, db, SweepEnforce); res.Released != 1 {
+		t.Fatalf("sweep = %+v, want alloc-a released", res)
+	}
+
+	for _, step := range []struct{ claim, want string }{
+		{"claim-d", "10.80.3.0/24"},
+		{"claim-e", "10.80.0.0/24"},
+	} {
+		if got := pool.claim(t, db, step.claim); got != step.want {
+			t.Fatalf("%s got %s, want %s", step.claim, got, step.want)
+		}
+	}
+}
+
+// setPosition writes the NextFit position of the pool's default address
+// space, as a claim does.
 func setPosition(t *testing.T, db *pgxpool.Pool, poolKey, next string) {
 	t.Helper()
-	if _, err := db.Exec(context.Background(),
-		`INSERT INTO ipam_pool_next_address (pool_key, scope_digest, next_address)
-		 VALUES ($1, $2, $3::inet)
-		 ON CONFLICT (pool_key, scope_digest) DO UPDATE SET next_address = EXCLUDED.next_address`,
+	if _, err := db.Exec(context.Background(), writePositionSQL,
 		poolKey, scope.EmptyAddressSpaceDigest(), next); err != nil {
 		t.Fatalf("set position: %v", err)
 	}
