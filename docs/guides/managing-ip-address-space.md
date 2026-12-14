@@ -125,12 +125,12 @@ datumctl ipam pool create us-west \
 pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`,
 `LeastUtilized`, or `NextFit`).
 
-For public addresses, use `NextFit`. It gives out the block after the last block
-that the pool gave, so a freed address goes back into use last. Records outside
-IPAM that still name the address then do not send its traffic to the next
-holder at once. A `NextFit` pool gives out one block size: IPAM refuses the pool
-unless both limits are set to that size, and it refuses a claim of another
-size. A pool of single IPv4 addresses:
+`NextFit` gives out the block after the last block that the pool gave, so a
+freed address goes back into use last. Records outside IPAM that still name the
+address then do not send its traffic to the next holder at once. A `NextFit`
+pool gives out one block size: IPAM refuses the pool unless both limits are set
+to that size, and it refuses a claim of another size. A pool of single IPv4
+addresses:
 
 ```sh
 datumctl ipam pool create public-v4 \
@@ -145,7 +145,9 @@ strategy back to `FirstFit` in the same update that changes the limits.
 Set a pool to `NextFit` only after every IPAM replica runs a version that knows
 it. A replica of an earlier version gives a `NextFit` pool's claims the lowest
 free block. Before a rollback to an earlier version, set each `NextFit` pool
-back to `FirstFit`.
+back to `FirstFit`. Leave the table `ipam_pool_next_address` in place, so that
+the rollback needs no data step: do not run the Down section of migration
+`010_pool_next_address.sql`, which drops the table.
 
 Use `--visibility platform|consumer|shared` to control who can allocate from the
 pool, and `--dry-run` to preview without creating anything.

@@ -110,7 +110,8 @@ a full pool gives the freed block to the next claim.
   same write that changes the limits.
 - The position is kept for each address space of the pool. A delete does not
   move it, and a claim that names its address does not move it.
-- A carve for a child pool takes the lowest free block, as with `FirstFit`.
+- A carve for a child pool takes the lowest free block, as with `FirstFit`,
+  and does not move the position.
 
 ## IPClaim
 
