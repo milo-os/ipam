@@ -209,3 +209,42 @@ func TestPoolCreateDryRun(t *testing.T) {
 		t.Fatalf("dry-run created %d pools, want 0", len(list.Items))
 	}
 }
+
+// --strategy accepts NextFit and the aliases that follow the pattern of the
+// other strategies.
+func TestPoolCreateAcceptsNextFit(t *testing.T) {
+	for _, arg := range []string{"NextFit", "nextfit", "next-fit", "next"} {
+		t.Run(arg, func(t *testing.T) {
+			cs := newFakeClientset()
+			ta := newTestApp(cs, nil)
+			cmd := newPoolCreateCommand(ta.app)
+			_ = cmd.Flags().Set("cidr", "192.0.2.0/24")
+			_ = cmd.Flags().Set("strategy", arg)
+			if err := cmd.RunE(cmd, []string{"public"}); err != nil {
+				t.Fatal(err)
+			}
+			pool, err := cs.IpamV1alpha1().IPPools().Get(context.TODO(), "public", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pool.Spec.Allocation.Strategy != ipamv1alpha1.NextFit {
+				t.Errorf("strategy = %q, want NextFit", pool.Spec.Allocation.Strategy)
+			}
+		})
+	}
+}
+
+// The help and the error of --strategy list NextFit.
+func TestPoolCreateStrategyHelpAndErrorListNextFit(t *testing.T) {
+	ta := newTestApp(newFakeClientset(), nil)
+	cmd := newPoolCreateCommand(ta.app)
+	if usage := cmd.Flags().Lookup("strategy").Usage; !strings.Contains(usage, "NextFit") {
+		t.Errorf("--strategy help = %q, want it to list NextFit", usage)
+	}
+	_ = cmd.Flags().Set("cidr", "192.0.2.0/24")
+	_ = cmd.Flags().Set("strategy", "last-fit")
+	err := cmd.RunE(cmd, []string{"public"})
+	if err == nil || !strings.Contains(err.Error(), "NextFit") {
+		t.Errorf("error = %v, want one that lists NextFit", err)
+	}
+}

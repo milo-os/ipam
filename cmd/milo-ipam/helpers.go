@@ -102,8 +102,10 @@ func parseStrategy(s string) (ipamv1alpha1.AllocationStrategy, error) {
 		return ipamv1alpha1.BestFit, nil
 	case "leastutilized", "least-utilized", "least":
 		return ipamv1alpha1.LeastUtilized, nil
+	case "nextfit", "next-fit", "next":
+		return ipamv1alpha1.NextFit, nil
 	default:
-		return "", usageErrorf("invalid --strategy %q: must be FirstFit, BestFit, or LeastUtilized", s)
+		return "", usageErrorf("invalid --strategy %q: must be FirstFit, BestFit, LeastUtilized, or NextFit", s)
 	}
 }
 
