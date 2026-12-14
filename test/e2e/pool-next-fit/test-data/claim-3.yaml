@@ -1,0 +1,8 @@
+apiVersion: ipam.miloapis.com/v1alpha1
+kind: IPClaim
+metadata:
+  name: next-fit-claim-3
+  namespace: ($namespace)
+spec:
+  className: next-fit-class
+  reclaimPolicy: Delete

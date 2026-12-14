@@ -1,0 +1,15 @@
+apiVersion: ipam.miloapis.com/v1alpha1
+kind: IPPool
+metadata:
+  name: next-fit-pool
+spec:
+  cidr: 192.0.2.0/29
+  ipFamily: IPv4
+  classNames:
+    - next-fit-class
+  visibility: consumer
+  # NextFit gives out one block size, so both limits name it.
+  allocation:
+    minPrefixLength: 32
+    maxPrefixLength: 32
+    strategy: NextFit

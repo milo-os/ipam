@@ -1,0 +1,120 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: pool-next-fit
+spec:
+  description: |
+    A NextFit pool gives a freed address out last (milo-os/ipam#241):
+    - Three IPClaims of a /32 class take 192.0.2.0 to 192.0.2.2 of a /29 pool
+    - The second claim is deleted, which frees 192.0.2.1
+    - The next claim gets 192.0.2.3, the address after the last one given.
+      A FirstFit pool gives it the freed 192.0.2.1.
+
+  # Every claim resolves its class, and resolving a class needs a project, so
+  # the suite drives the apiserver as a project tenant. `task e2e` generates the
+  # kubeconfig and its RBAC first; chainsaw resolves this path at load time.
+  cluster: tenant
+  clusters:
+    tenant:
+      kubeconfig: ../.tenant-impersonation.kubeconfig
+      context: tenant-project-alpha
+
+  steps:
+    - name: setup-next-fit-pool
+      description: Create the class and the NextFit IPPool that offers it
+      try:
+        - create:
+            file: test-data/class.yaml
+        - create:
+            file: test-data/pool.yaml
+        - assert:
+            resource:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPPool
+              metadata:
+                name: next-fit-pool
+              status:
+                phase: Ready
+
+    - name: three-claims-in-order
+      description: Each claim gets the address after the one before
+      try:
+        - create:
+            file: test-data/claim-1.yaml
+        - assert:
+            resource:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPClaim
+              metadata:
+                name: next-fit-claim-1
+                namespace: ($namespace)
+              status:
+                phase: Bound
+                allocatedCIDR: 192.0.2.0/32
+        - create:
+            file: test-data/claim-2.yaml
+        - assert:
+            resource:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPClaim
+              metadata:
+                name: next-fit-claim-2
+                namespace: ($namespace)
+              status:
+                phase: Bound
+                allocatedCIDR: 192.0.2.1/32
+        - create:
+            file: test-data/claim-3.yaml
+        - assert:
+            resource:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPClaim
+              metadata:
+                name: next-fit-claim-3
+                namespace: ($namespace)
+              status:
+                phase: Bound
+                allocatedCIDR: 192.0.2.2/32
+
+    - name: freed-address-goes-last
+      description: Delete the second claim; the next claim gets the address after the third
+      try:
+        - delete:
+            ref:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPClaim
+              name: next-fit-claim-2
+              namespace: ($namespace)
+        - error:
+            resource:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPClaim
+              metadata:
+                name: next-fit-claim-2
+                namespace: ($namespace)
+        - create:
+            file: test-data/claim-4.yaml
+        - assert:
+            resource:
+              apiVersion: ipam.miloapis.com/v1alpha1
+              kind: IPClaim
+              metadata:
+                name: next-fit-claim-4
+                namespace: ($namespace)
+              status:
+                phase: Bound
+                allocatedCIDR: 192.0.2.3/32
+
+      finally:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              kubectl delete ipclaim -n "$NAMESPACE" \
+                next-fit-claim-1 next-fit-claim-2 next-fit-claim-3 next-fit-claim-4 \
+                --ignore-not-found >/dev/null 2>&1 || true
+              kubectl delete ippool next-fit-pool --ignore-not-found >/dev/null 2>&1 || true
+              echo "pool-next-fit cleanup done"
+            check:
+              ($error == null): true
