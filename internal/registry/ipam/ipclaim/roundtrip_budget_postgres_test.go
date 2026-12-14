@@ -72,19 +72,24 @@ type rtBudget struct {
 // for: one statement more, one round trip fewer. Likewise a claim's pool lock
 // takes its search floor's lock in the same round trip, which a claim refused
 // under the pool lock (I) then has no use for.
+//
+// That round trip also reads the claim's NextFit position (milo-os/ipam#241).
+// The strategy is unknown until the pool row is decoded, so every claim that
+// searches (A to E, G, I to L) sends it, whatever its pool's strategy: one
+// statement more, no round trip more.
 var claimRoundTripBudgets = map[string]rtBudget{
-	"A": {Statements: 49, RoundTrips: 37, Transactions: 3, Acquires: 7, LockRTs: 10},
-	"B": {Statements: 21, RoundTrips: 13, Transactions: 1, Acquires: 5, LockRTs: 8},
-	"C": {Statements: 37, RoundTrips: 27, Transactions: 2, Acquires: 6, LockRTs: 11},
-	"D": {Statements: 19, RoundTrips: 12, Transactions: 1, Acquires: 3, LockRTs: 7},
-	"E": {Statements: 18, RoundTrips: 11, Transactions: 1, Acquires: 3, LockRTs: 8},
+	"A": {Statements: 50, RoundTrips: 37, Transactions: 3, Acquires: 7, LockRTs: 10},
+	"B": {Statements: 22, RoundTrips: 13, Transactions: 1, Acquires: 5, LockRTs: 8},
+	"C": {Statements: 38, RoundTrips: 27, Transactions: 2, Acquires: 6, LockRTs: 11},
+	"D": {Statements: 20, RoundTrips: 12, Transactions: 1, Acquires: 3, LockRTs: 7},
+	"E": {Statements: 19, RoundTrips: 11, Transactions: 1, Acquires: 3, LockRTs: 8},
 	"F": {Statements: 17, RoundTrips: 11, Transactions: 1, Acquires: 5, LockRTs: 6},
-	"G": {Statements: 21, RoundTrips: 13, Transactions: 1, Acquires: 5, LockRTs: 8},
+	"G": {Statements: 22, RoundTrips: 13, Transactions: 1, Acquires: 5, LockRTs: 8},
 	"H": {Statements: 15, RoundTrips: 14, Transactions: 1, Acquires: 3, LockRTs: 10},
-	"I": {Statements: 10, RoundTrips: 7, Transactions: 1, Acquires: 5, LockRTs: 2},
-	"J": {Statements: 22, RoundTrips: 14, Transactions: 1, Acquires: 6, LockRTs: 8},
-	"K": {Statements: 19, RoundTrips: 12, Transactions: 1, Acquires: 3, LockRTs: 9},
-	"L": {Statements: 33, RoundTrips: 26, Transactions: 1, Acquires: 3, LockRTs: 23},
+	"I": {Statements: 11, RoundTrips: 7, Transactions: 1, Acquires: 5, LockRTs: 2},
+	"J": {Statements: 23, RoundTrips: 14, Transactions: 1, Acquires: 6, LockRTs: 8},
+	"K": {Statements: 20, RoundTrips: 12, Transactions: 1, Acquires: 3, LockRTs: 9},
+	"L": {Statements: 34, RoundTrips: 26, Transactions: 1, Acquires: 3, LockRTs: 23},
 	"M": {Statements: 6, RoundTrips: 4, Transactions: 0, Acquires: 4, LockRTs: 0},
 }
 

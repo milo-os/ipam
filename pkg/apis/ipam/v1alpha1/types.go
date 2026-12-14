@@ -51,13 +51,18 @@ const (
 // the allocation set the allocator already has in hand, so "the smallest region
 // that fits" is answerable without an extra read. See PoolSelectionStrategy.
 //
-// +kubebuilder:validation:Enum=FirstFit;BestFit;LeastUtilized
+// NextFit gives out the block after the last one the pool gave, so a freed
+// block goes back into use last. A pool can use it only when it gives out one
+// block size.
+//
+// +kubebuilder:validation:Enum=FirstFit;BestFit;LeastUtilized;NextFit
 type AllocationStrategy string
 
 const (
 	FirstFit      AllocationStrategy = "FirstFit"
 	BestFit       AllocationStrategy = "BestFit"
 	LeastUtilized AllocationStrategy = "LeastUtilized"
+	NextFit       AllocationStrategy = "NextFit"
 )
 
 // ReclaimPolicy controls disposition of the underlying allocation when a

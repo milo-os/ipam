@@ -35,6 +35,7 @@ const (
 	FirstFit      AllocationStrategy = "FirstFit"
 	BestFit       AllocationStrategy = "BestFit"
 	LeastUtilized AllocationStrategy = "LeastUtilized"
+	NextFit       AllocationStrategy = "NextFit"
 )
 
 // ReclaimPolicy controls disposition of the underlying allocation when a
