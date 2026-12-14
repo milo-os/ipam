@@ -1080,8 +1080,9 @@ func usesBoundedScan(strategy allocation.Strategy) bool {
 // that fits" and "the emptiest parent" cannot be known from a prefix of the
 // allocations — so they load the space and keep its cost.
 //
-// NextFit searches as FirstFit does here. A claim's NextFit search goes
-// through findClaimBlock; this one is a carve's, which has no position.
+// NextFit searches as FirstFit does here. A NextFit pool comes here only for
+// carveFromPool's search over every address space, which has no position. A
+// claim's NextFit search, and a child pool's carve, go through findClaimBlock.
 func findBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy) (*net.IPNet, error) {
 	if !usesBoundedScan(strategy) {
 		existing, err := loadAllocationsInSpace(ctx, tx, poolKey, scopeDigest)
