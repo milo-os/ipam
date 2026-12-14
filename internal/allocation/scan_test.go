@@ -152,6 +152,10 @@ func TestScanFromFloorSkipsWhatItIsToldToSkip(t *testing.T) {
 		{"floor below the hole finds it", "10.0.0.0", "10.0.0.64/26"},
 		{"floor at the hole finds it", "10.0.0.64", "10.0.0.64/26"},
 		{"floor above the hole misses it, and the pool reads as full", "10.0.0.128", ""},
+		// NextFit starts its first search at its position, which can lie
+		// outside the range.
+		{"a start below the range searches all of it", "9.255.255.0", "10.0.0.64/26"},
+		{"a start above the range finds nothing", "10.0.1.0", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var floor net.IP
