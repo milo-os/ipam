@@ -297,7 +297,7 @@ const (
 type AllocationDefaults struct {
 	// Strategy selects the allocation algorithm.
 	// Valid values: BestFit, FirstFit, LeastUtilized, NextFit.
-	// Defaults to BestFit.
+	// Defaults to FirstFit.
 	Strategy AllocationStrategy
 
 	// MinPrefixLength is the minimum prefix length (most-specific CIDR) that
