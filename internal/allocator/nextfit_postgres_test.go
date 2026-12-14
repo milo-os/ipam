@@ -461,3 +461,79 @@ func setPosition(t *testing.T, db *pgxpool.Pool, poolKey, next string) {
 		t.Fatalf("set position: %v", err)
 	}
 }
+
+// expectOutsideLimits fails t unless err is the refusal of checkPoolLimits
+// that names the pool and the limit. The registry answers it with the 400
+// PrefixLengthRejected.
+func expectOutsideLimits(t *testing.T, err error, pool, limit string) {
+	t.Helper()
+	if !errors.Is(err, ErrPrefixLengthOutsideLimits) {
+		t.Fatalf("returned %v, want %v", err, ErrPrefixLengthOutsideLimits)
+	}
+	for _, want := range []string{`"` + pool + `"`, limit} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message %q does not name %s", err.Error(), want)
+		}
+	}
+}
+
+// A NextFit pool gives out one block size, and its limits refuse a claim of
+// another size before any search. The refused claim leaves the position:
+// claim-d gets the block after the last one given, not the freed
+// 192.0.2.4/30 that FirstFit gives.
+func TestAClaimOfAnotherSizeOnANextFitPoolIsRefusedAndLeavesThePosition(t *testing.T) {
+	db := testdb.Pool(t)
+	pool := seedNextFitPool(t, db, "nextfit-size", "192.0.2.0/28", 30, nil)
+	for _, c := range []string{"claim-a", "claim-b", "claim-c"} {
+		pool.claim(t, db, c)
+	}
+	release(t, db, "claim-b")
+
+	for _, tc := range []struct {
+		prefixLen int
+		limit     string
+	}{
+		{29, "/29 is less than minPrefixLength 30"},
+		{31, "/31 is greater than maxPrefixLength 30"},
+	} {
+		_, err := claimAddress(t, db, PrefixRequest{
+			PoolKey: pool.key, PrefixLen: tc.prefixLen, ClaimKey: "claim-other-size",
+		})
+		expectOutsideLimits(t, err, "nextfit-size", tc.limit)
+	}
+
+	if got := pool.claim(t, db, "claim-d"); got != "192.0.2.12/30" {
+		t.Errorf("claim-d got %s, want 192.0.2.12/30: a refused claim moved the position", got)
+	}
+}
+
+// A carve takes its block through the same limits as a claim, so a carve of
+// another size from a NextFit pool gets the same refusal and carves nothing.
+func TestACarveOfAnotherSizeFromANextFitPoolIsRefused(t *testing.T) {
+	db := testdb.Pool(t)
+	ctx := context.Background()
+	pool := seedNextFitPool(t, db, "nextfit-carve-size", "192.0.2.0/28", 30, nil)
+
+	for _, tc := range []struct {
+		prefixLen int
+		limit     string
+	}{
+		{29, "/29 is less than minPrefixLength 30"},
+		{31, "/31 is greater than maxPrefixLength 30"},
+	} {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		_, err = carveFromPool(ctx, tx, pool.key, tc.prefixLen, poolCarve{
+			AllocationKey: "child-pool", ClassName: "child",
+			ScopeDigest: scope.PoolDigest(scope.PoolTenancy{Owner: testProject}, nil),
+			IPFamily:    "IPv4", OwnerProject: testProject,
+		})
+		_ = tx.Rollback(ctx)
+		expectOutsideLimits(t, err, "nextfit-carve-size", tc.limit)
+	}
+	if n := countAllocations(t, db, pool.key); n != 0 {
+		t.Errorf("the refused carves left %d allocations, want 0", n)
+	}
+}
