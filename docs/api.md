@@ -102,8 +102,12 @@ starts again at the start and skips the held blocks. A freed block comes back
 only when the order reaches it again. `NextFit` promises an order, not a time:
 a full pool gives the freed block to the next claim.
 
-- A `NextFit` pool gives out one block size. Set `minPrefixLength` and
-  `maxPrefixLength` to the same value.
+- A `NextFit` pool gives out one block size. A create or an update of a
+  `NextFit` pool is refused with 422 `Invalid` unless `minPrefixLength` and
+  `maxPrefixLength` are both set and equal. A claim or a child pool of another
+  size gets the 400 `PrefixLengthRejected` of [Prefix limits](#prefix-limits).
+  To give out more than one size, set the strategy back to `FirstFit` in the
+  same write that changes the limits.
 - The position is kept for each address space of the pool. A delete does not
   move it, and a claim that names its address does not move it.
 - A carve for a child pool takes the lowest free block, as with `FirstFit`.
