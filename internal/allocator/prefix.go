@@ -1068,8 +1068,11 @@ func utilizationPercent(total, consumed *big.Int) float64 {
 // The other strategies are defined over the whole pool — "the smallest region
 // that fits" and "the emptiest parent" cannot be known from a prefix of the
 // allocations — so they load the space and keep its cost.
+//
+// NextFit searches as FirstFit does here. A claim's NextFit search goes
+// through findClaimBlock; this one is a carve's, which has no position.
 func findBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy) (*net.IPNet, error) {
-	if strategy != "" && strategy != allocation.FirstFit {
+	if strategy != "" && strategy != allocation.FirstFit && strategy != allocation.NextFit {
 		existing, err := loadAllocationsInSpace(ctx, tx, poolKey, scopeDigest)
 		if err != nil {
 			return nil, err
