@@ -197,6 +197,7 @@ func (r *AllocatingIPPoolREST) Create(ctx context.Context, obj runtime.Object, c
 		IPFamily:      ipFamily,
 		ClaimKey:      childKey,
 		AllocationKey: childKey,
+		Carve:         true,
 	})
 	if err != nil {
 		_ = tx.Rollback(ctx)

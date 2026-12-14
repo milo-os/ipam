@@ -124,6 +124,11 @@ type PrefixRequest struct {
 	// is read under the pool's lock, so the cap judged is the one the
 	// allocation is retained under.
 	RequireRetentionCap bool
+
+	// Carve marks the block as a child pool's carve out of the pool. Its
+	// search treats NextFit as FirstFit, as carveFromPool's does, so it takes
+	// the lowest free block and moves no NextFit position.
+	Carve bool
 }
 
 // PrefixAllocator atomically reserves a sub-CIDR from an IPPool.

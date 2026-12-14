@@ -95,7 +95,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 		ctx, fbSpan = tracing.Tracer().Start(ctx, tracing.SpanFindBlock)
 		fbSpan.SetAttributes(attribute.String(tracing.AttrStrategy, string(strategy)))
 
-		cidr, writes, err = findClaimBlock(ctx, tx, poolKey, req.ScopeDigest, parents, prefixLen, strategy, read)
+		cidr, writes, err = findClaimBlock(ctx, tx, req, parents, strategy, read)
 		if err != nil {
 			if errors.Is(err, allocation.ErrPoolExhausted) {
 				fbSpan.SetAttributes(attribute.Bool(tracing.AttrExhausted, true))
@@ -166,14 +166,16 @@ func lockPoolAndFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest strin
 	return pool, searchRead{floor: floor, position: position}, nil
 }
 
-// findClaimBlock is findBlock for a claim, whose floor and position
-// lockPoolAndFloor has already read. The writes the search earns are returned
-// rather than sent, for writeAllocation to send with the other writes.
-func findClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy, read searchRead) (*net.IPNet, searchWrites, error) {
-	if strategy == allocation.NextFit && scopeDigest != spaceAll {
+// findClaimBlock is findBlock for a claim or a child pool's carve, whose floor
+// and position lockPoolAndFloor has already read. The writes the search earns
+// are returned rather than sent, for writeAllocation to send with the other
+// writes. A carve searches a NextFit pool as FirstFit (see PrefixRequest.Carve).
+func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents []net.IPNet, strategy allocation.Strategy, read searchRead) (*net.IPNet, searchWrites, error) {
+	poolKey, scopeDigest, prefixLen := req.PoolKey, req.ScopeDigest, req.PrefixLen
+	if strategy == allocation.NextFit && scopeDigest != spaceAll && !req.Carve {
 		return findNextFitBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, read)
 	}
-	if (strategy != "" && strategy != allocation.FirstFit) || scopeDigest == spaceAll {
+	if (strategy != "" && strategy != allocation.FirstFit && strategy != allocation.NextFit) || scopeDigest == spaceAll {
 		cidr, err := findBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, strategy)
 		return cidr, searchWrites{}, err
 	}
