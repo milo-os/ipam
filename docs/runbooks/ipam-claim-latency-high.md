@@ -7,9 +7,22 @@
 ## What this alert means
 
 The 95th percentile of successful (`result=~"success|reclaimed"`) IPAM claim allocation
-latency exceeded 500ms for at least 5 minutes. This is the headline write-path
-SLO; sustained breach causes consumer k6 throughput tests to fail and degrades
-every namespace that creates claims.
+latency over the last 30 minutes exceeded 1s, twice the 500ms SLO, for at least
+15 minutes, across at least 30 claims. This is the headline write-path SLO;
+sustained breach causes consumer k6 throughput tests to fail and degrades every
+namespace that creates claims.
+
+The volume floor keeps the alert quiet under background traffic. With a handful
+of claims in a window, p95 is just the slowest single claim, so one slow
+transaction would otherwise fire it. A latency regression that only shows at
+background volume will not fire this alert; watch the dashboard's latency
+quantiles for that.
+
+Timing: when every claim turns slow at volume, p95 over the 30m window crosses
+1s within a few minutes, so the alert fires 15-20 minutes after the slowdown
+starts, later if volume has only just climbed past 30 claims. A slowdown shorter
+than 15 minutes does not fire it. After latency recovers, the slow claims stay
+in the window, so the alert can keep firing for up to 30 minutes.
 
 The histogram is filtered to the creates that bound an address so failure-path
 latency does not skew the tail: `success` is a block allocated by search, and
@@ -32,7 +45,7 @@ by `ipam-quota-claim-waits.md`, not by this alert.
 
 1. **Confirm scope.** Is the latency spike on every `resource` value
    (`ipprefixclaim`, `ipaddressclaim`, `asnclaim`) or one? Per-resource panel:
-   `histogram_quantile(0.95, sum by (le, resource) (rate(ipam_allocation_duration_seconds_bucket{result=~"success|reclaimed"}[5m])))`
+   `histogram_quantile(0.95, sum by (le, resource) (rate(ipam_allocation_duration_seconds_bucket{result=~"success|reclaimed"}[30m])))`
 2. **Correlate with throughput.** Is the cluster doing more work, or the same
    work slower? Provider dashboard → "Allocation throughput" row.
 3. **Check postgres.** The synchronous allocation transaction holds

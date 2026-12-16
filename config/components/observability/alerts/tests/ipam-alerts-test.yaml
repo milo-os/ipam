@@ -497,3 +497,89 @@ tests:
         values: 0+1x30
     alert_rule_test:
       - {eval_time: 20m, alertname: IPAMWatcherStuck, exp_alerts: []}
+
+  # IPAMClaimLatencyHigh: two claims a minute, every one between 1s and 2.5s.
+  # Volume clears 30 per 30m and p95 stays above 1s, so it fires once that
+  # holds for 15m.
+  - interval: 1m
+    input_series:
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="0.5"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="1"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="2.5"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="+Inf"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_count{result="success"}
+        values: 0+2x90
+    alert_rule_test:
+      - {eval_time: 20m, alertname: IPAMClaimLatencyHigh, exp_alerts: []}
+      - eval_time: 60m
+        alertname: IPAMClaimLatencyHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, service: ipam, team: connect, slo: claim_latency}
+            exp_annotations:
+              summary: "IPAM claim p95 latency above 1s"
+              description: "p95 of successful IPAM claim allocation over the last 30m is 2.425s,\ntwice the 500ms SLO target, across at least 30 claims. Sustained for 15m. Consumers will\nsee slow CREATE responses; k6 throughput tests will fail their p95 < 500ms threshold.\n"
+              runbook_url: "https://github.com/miloapis/ipam/blob/main/docs/runbooks/ipam-claim-latency-high.md"
+
+  # Background traffic: one claim every four minutes, every one slow. p95 is
+  # the slowest claim, but 7-8 claims per 30m is below the volume floor, so it
+  # stays quiet.
+  - interval: 1m
+    input_series:
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="0.5"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="1"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="2.5"}
+        values: 0+0.25x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="+Inf"}
+        values: 0+0.25x90
+      - series: ipam_allocation_duration_seconds_count{result="success"}
+        values: 0+0.25x90
+    alert_rule_test:
+      - {eval_time: 60m, alertname: IPAMClaimLatencyHigh, exp_alerts: []}
+      - {eval_time: 90m, alertname: IPAMClaimLatencyHigh, exp_alerts: []}
+
+  # High volume, healthy latency: two claims a minute, every one between 0.5s
+  # and 1s. p95 stays under 1s, so it stays quiet.
+  - interval: 1m
+    input_series:
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="0.5"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="1"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="2.5"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_bucket{result="success",le="+Inf"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_count{result="success"}
+        values: 0+2x90
+    alert_rule_test:
+      - {eval_time: 60m, alertname: IPAMClaimLatencyHigh, exp_alerts: []}
+
+  # Reclaimed creates count toward the SLO: two slow reclaims a minute fire it
+  # the same way as slow successes.
+  - interval: 1m
+    input_series:
+      - series: ipam_allocation_duration_seconds_bucket{result="reclaimed",le="0.5"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="reclaimed",le="1"}
+        values: 0x90
+      - series: ipam_allocation_duration_seconds_bucket{result="reclaimed",le="2.5"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_bucket{result="reclaimed",le="+Inf"}
+        values: 0+2x90
+      - series: ipam_allocation_duration_seconds_count{result="reclaimed"}
+        values: 0+2x90
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: IPAMClaimLatencyHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, service: ipam, team: connect, slo: claim_latency}
+            exp_annotations:
+              summary: "IPAM claim p95 latency above 1s"
+              description: "p95 of successful IPAM claim allocation over the last 30m is 2.425s,\ntwice the 500ms SLO target, across at least 30 claims. Sustained for 15m. Consumers will\nsee slow CREATE responses; k6 throughput tests will fail their p95 < 500ms threshold.\n"
+              runbook_url: "https://github.com/miloapis/ipam/blob/main/docs/runbooks/ipam-claim-latency-high.md"
