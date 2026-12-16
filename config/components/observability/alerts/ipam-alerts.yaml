@@ -51,27 +51,34 @@ spec:
       interval: 30s
       rules:
         - alert: IPAMClaimLatencyHigh
-          # SLO: p95 of synchronous (postgres-path) claim CREATE under 500ms.
-          # Filter to the creates that bound an address, result="success" and
+          # SLO: p95 of synchronous (postgres-path) claim CREATE under 500ms;
+          # this alert fires at 1s, well clear of the target. Filter to the
+          # creates that bound an address, result="success" and
           # result="reclaimed" (a recreated claim taking back its retained
           # address), so failure-path latency does not skew the tail; failures
           # are tracked separately via ErrorRate alerts.
+          #
+          # Background traffic is a handful of claims per window, where p95
+          # is just the slowest single claim, so the alert needs at least 30
+          # claims in the 30m window before the percentile means anything.
           expr: |
             histogram_quantile(0.95,
-              sum by (le) (rate(ipam_allocation_duration_seconds_bucket{result=~"success|reclaimed"}[5m]))
-            ) > 0.5
-          for: 5m
+              sum by (le) (rate(ipam_allocation_duration_seconds_bucket{result=~"success|reclaimed"}[30m]))
+            ) > 1
+            and on ()
+            sum(increase(ipam_allocation_duration_seconds_count{result=~"success|reclaimed"}[30m])) >= 30
+          for: 15m
           labels:
             severity: warning
             service: ipam
             team: connect
             slo: claim_latency
           annotations:
-            summary: "IPAM claim p95 latency above 500ms"
+            summary: "IPAM claim p95 latency above 1s"
             description: |
-              p95 of successful IPAM claim allocation over the last 5m is {{ $value | humanizeDuration }},
-              exceeding the 500ms SLO target. Sustained for 5m. Consumers will see slow CREATE responses;
-              k6 throughput tests will fail their p95 < 500ms threshold.
+              p95 of successful IPAM claim allocation over the last 30m is {{ $value | humanizeDuration }},
+              twice the 500ms SLO target, across at least 30 claims. Sustained for 15m. Consumers will
+              see slow CREATE responses; k6 throughput tests will fail their p95 < 500ms threshold.
             runbook_url: "https://github.com/miloapis/ipam/blob/main/docs/runbooks/ipam-claim-latency-high.md"
 
         - alert: IPAMAllocationErrorRateHigh
