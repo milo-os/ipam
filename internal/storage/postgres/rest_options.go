@@ -25,6 +25,15 @@ type RESTOptionsGetter struct {
 	watchExcludedKeyPrefixes []string
 }
 
+// maxSQLConns is each replica's share of Postgres's max_connections. One
+// NOTIFY wakes every watch at once, so a replica that serves many watches
+// fills the pool on each change. Replicas, and one more during a rollout,
+// must fit together beside the claim pool and the LISTEN connections.
+//
+// All of them may stay idle: a lower idle limit closes connections after each
+// burst and logs in again for the next one.
+const maxSQLConns = 30
+
 // NewRESTOptionsGetter creates a RESTOptionsGetter that produces Postgres-backed stores.
 //
 // Connection pool sizing matters: the database/sql default MaxOpenConns is
@@ -41,8 +50,8 @@ func NewRESTOptionsGetter(dsn string) (*RESTOptionsGetter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open postgres connection: %w", err)
 	}
-	db.SetMaxOpenConns(50)
-	db.SetMaxIdleConns(25)
+	db.SetMaxOpenConns(maxSQLConns)
+	db.SetMaxIdleConns(maxSQLConns)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	if err := db.Ping(); err != nil {
