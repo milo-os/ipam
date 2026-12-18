@@ -13,7 +13,7 @@ jobs:
   ci:
     permissions:
       contents: read
-    uses: datum-cloud/actions/.github/workflows/ci-basic.yaml@v1.33.1
+    uses: datum-cloud/actions/.github/workflows/ci-basic.yaml@v1.34.0
     with:
       skip: test,docker
       run: |
