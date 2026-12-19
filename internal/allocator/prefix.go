@@ -57,11 +57,11 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 		req.ScopeDigest = scope.EmptyAddressSpaceDigest()
 	}
 
-	// A claim that searches takes the pool's lock and its search floor's in one
-	// round trip, in that order. One naming its address searches nothing and
-	// needs no floor.
-	searching := req.Address == ""
-	pool, floor, err := lockPoolAndFloor(ctx, tx, poolKey, req.ScopeDigest, searching)
+	// A claim that searches takes the pool's lock and its search floor's, and
+	// reads its NextFit position, in one round trip, in that order. One naming
+	// its address searches nothing and needs neither.
+	searching := req.searches()
+	pool, floorAndPosition, err := lockPoolFloorAndPosition(ctx, tx, req)
 	if err != nil {
 		return "", err
 	}
@@ -79,7 +79,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 	}
 
 	var cidr *net.IPNet
-	var raise *floorRaise
+	var writes searchWrites
 	if !searching {
 		// A named block replaces the search, and only the search: the pool row
 		// is already locked and its reservations materialised above, so the
@@ -95,7 +95,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 		ctx, fbSpan = tracing.Tracer().Start(ctx, tracing.SpanFindBlock)
 		fbSpan.SetAttributes(attribute.String(tracing.AttrStrategy, string(strategy)))
 
-		cidr, raise, err = findClaimBlock(ctx, tx, poolKey, req.ScopeDigest, parents, prefixLen, strategy, floor)
+		cidr, writes, err = findClaimBlock(ctx, tx, req, parents, strategy, floorAndPosition)
 		if err != nil {
 			if errors.Is(err, allocation.ErrPoolExhausted) {
 				fbSpan.SetAttributes(attribute.Bool(tracing.AttrExhausted, true))
@@ -117,7 +117,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 		return "", err
 	}
 
-	if err := writeAllocation(ctx, tx, req, pool, parents, cidr.String(), consumed, raise); err != nil {
+	if err := writeAllocation(ctx, tx, req, pool, parents, cidr.String(), consumed, writes); err != nil {
 		return "", err
 	}
 
@@ -125,49 +125,74 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 	return cidr.String(), nil
 }
 
-// lockPoolAndFloor locks the pool row and returns it decoded, as
-// lockAndDecodeIPPool does. With withFloor it also locks and reads the search
-// floor of scopeDigest in the same round trip, queued after the pool so the
-// locks are taken in the order every caller takes them (see findBlock).
+// lockPoolFloorAndPosition locks the pool row and returns it decoded, as
+// lockAndDecodeIPPool does. For a request that searches, it also locks and
+// reads the search floor of its address space in the same round trip, queued
+// after the pool so the locks are taken in the order every caller takes them
+// (see findBlock), and then reads the NextFit position of the space. A carve
+// reads no position: its search treats NextFit as FirstFit.
 //
-// The floor is locked before the pool's strategy is known. A pool whose
-// strategy does not use it holds a lock nothing else contends for: every
-// writer of a pool's floors, and every delete that lowers one, holds the
-// pool's lock first.
-func lockPoolAndFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, withFloor bool) (*ipamv1alpha1.IPPool, floorRead, error) {
-	if !withFloor || scopeDigest == spaceAll {
+// The floor is locked, and the position read, before the pool's strategy is
+// known. A pool whose strategy does not use them holds a lock nothing else
+// contends for: every writer of a pool's floors and positions, and every
+// delete that lowers a floor, holds the pool's lock first.
+func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest) (*ipamv1alpha1.IPPool, searchRead, error) {
+	poolKey, scopeDigest := req.PoolKey, req.ScopeDigest
+	if !req.searches() || scopeDigest == spaceAll {
 		pool, err := lockAndDecodeIPPool(ctx, tx, poolKey)
-		return pool, floorRead{}, err
+		return pool, searchRead{}, err
 	}
 	defer metrics.ObserveQuery("lock_pool_batch", time.Now())
 	b := &pgx.Batch{}
 	b.Queue(lockPoolSQL, poolKey)
 	b.Queue(lockSearchFloorSQL, poolKey, scopeDigest)
+	if !req.Carve {
+		b.Queue(readPositionSQL, poolKey, scopeDigest)
+	}
 	br := tx.SendBatch(ctx, b)
 	defer func() { _ = br.Close() }()
 
 	pool, err := scanPool(br.QueryRow())
 	if err != nil {
-		return nil, floorRead{}, err
+		return nil, searchRead{}, err
 	}
-	floor, err := scanSearchFloor(br.QueryRow(), poolKey)
-	if err != nil {
-		return nil, floorRead{}, err
+	read := searchRead{}
+	if read.floor, err = scanSearchFloor(br.QueryRow(), poolKey); err != nil {
+		return nil, searchRead{}, err
+	}
+	if !req.Carve {
+		if read.position, err = scanPosition(br.QueryRow(), poolKey); err != nil {
+			return nil, searchRead{}, err
+		}
 	}
 	if err := br.Close(); err != nil {
-		return nil, floorRead{}, fmt.Errorf("lock pool row: %w", err)
+		return nil, searchRead{}, fmt.Errorf("lock pool row: %w", err)
 	}
-	return pool, floor, nil
+	return pool, read, nil
 }
 
-// findClaimBlock is findBlock for a claim, whose floor lockPoolAndFloor has
-// already locked and read. The floor raise the search earns is returned
-// rather than written, for writeAllocation to send with the other writes.
-func findClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy, floor floorRead) (*net.IPNet, *floorRaise, error) {
-	if (strategy != "" && strategy != allocation.FirstFit) || scopeDigest == spaceAll {
+// findClaimBlock is findBlock for a claim or a child pool's carve, whose floor
+// and position lockPoolFloorAndPosition has already read. The writes the
+// search earns are returned rather than sent, for writeAllocation to send with
+// the other writes. A carve searches a NextFit pool as FirstFit (see
+// PrefixRequest.Carve).
+func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents []net.IPNet, strategy allocation.Strategy, floorAndPosition searchRead) (*net.IPNet, searchWrites, error) {
+	poolKey, scopeDigest, prefixLen := req.PoolKey, req.ScopeDigest, req.PrefixLen
+	if !usesBoundedScan(strategy) || scopeDigest == spaceAll {
 		cidr, err := findBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, strategy)
-		return cidr, nil, err
+		return cidr, searchWrites{}, err
 	}
+	if strategy == allocation.NextFit && !req.Carve {
+		return findNextFitBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, floorAndPosition)
+	}
+	cidr, raise, err := firstFitClaimBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, floorAndPosition.floor)
+	return cidr, searchWrites{raise: raise}, err
+}
+
+// firstFitClaimBlock is the bounded first-fit search of a claim, from the
+// floor lockPoolFloorAndPosition read. It seeds the floor when the space has
+// none.
+func firstFitClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, floor floorRead) (*net.IPNet, *floorRaise, error) {
 	observed, err := seededSearchFloor(ctx, tx, poolKey, scopeDigest, parents[0].IP, floor)
 	if err != nil {
 		return nil, nil, err
@@ -181,14 +206,15 @@ func findClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string,
 
 // writeAllocation records an allocation's writes in one round trip: the
 // allocation row, the pool's consumption total, the pool object with its
-// capacity (and its MODIFIED changelog row), and the search floor's raise.
+// capacity (and its MODIFIED changelog row), the search floor's raise, and the
+// NextFit position.
 //
 // They keep the order they had as separate statements, except the floor
 // raise, which used to precede the reads before the insert. Moving it last
 // changes nothing another statement sees: this transaction holds the floor
 // row's lock, and the only trigger that writes floors fires on deleting an
 // allocation, which nothing here does.
-func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ipamv1alpha1.IPPool, parents []net.IPNet, cidr string, consumed *big.Int, raise *floorRaise) error {
+func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ipamv1alpha1.IPPool, parents []net.IPNet, cidr string, consumed *big.Int, writes searchWrites) error {
 	defer metrics.ObserveQuery("allocate_tail_batch", time.Now())
 	setPoolCapacityStatus(pool, parents, consumed)
 	poolData, err := json.Marshal(pool)
@@ -200,27 +226,25 @@ func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ip
 	b.Queue(insertAllocationSQL, insertAllocationArgs(req, cidr)...)
 	b.Queue(writeConsumedSQL, req.PoolKey, consumed.String())
 	b.Queue(updateObjectSQL, updateObjectArgs(req.PoolKey, poolData)...)
-	var raiseSQL string
-	var raiseArgs []any
-	raising := false
-	if raise != nil {
-		raiseSQL, raiseArgs, raising = raise.statement()
-		if raising {
-			b.Queue(raiseSQL, raiseArgs...)
-		}
+	if writes.raises() {
+		raiseSQL, raiseArgs, _ := writes.raise.statement()
+		b.Queue(raiseSQL, raiseArgs...)
+	}
+	if writes.next != nil {
+		b.Queue(writePositionSQL, req.PoolKey, req.ScopeDigest, writes.next.String())
 	}
 	br := tx.SendBatch(ctx, b)
 	// Close on every path before the caller rolls back, which is the only
 	// statement a failed batch leaves valid; its repeated error is discarded.
 	defer func() { _ = br.Close() }()
-	return readAllocationWrites(br, req, cidr, raise, raising)
+	return readAllocationWrites(br, req, cidr, writes)
 }
 
 // readAllocationWrites reads writeAllocation's results in order and stops at
 // the first error. A failed batch repeats its first error on every later
 // result, with the same SQLSTATE and constraint, so only the first is
 // classified, by its position, the way the statement sent alone was.
-func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, raise *floorRaise, raising bool) error {
+func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, writes searchWrites) error {
 	if _, err := br.Exec(); err != nil {
 		return insertAllocationError(req, cidr, err)
 	}
@@ -230,9 +254,14 @@ func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, r
 	if _, err := scanUpdateObject(br.QueryRow(), req.PoolKey); err != nil {
 		return fmt.Errorf("update pool capacity after allocation: write pool: %w", err)
 	}
-	if raising {
+	if writes.raises() {
 		if _, err := br.Exec(); err != nil {
-			return raise.wrap(err)
+			return writes.raise.wrap(err)
+		}
+	}
+	if writes.next != nil {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("write next address of %q: %w", req.PoolKey, err)
 		}
 	}
 	if err := br.Close(); err != nil {
@@ -1032,6 +1061,13 @@ func utilizationPercent(total, consumed *big.Int) float64 {
 	return math.Round(pct*100*10000) / 10000
 }
 
+// usesBoundedScan reports whether strategy searches with the bounded scan:
+// FirstFit, the default, and NextFit. The other strategies load the whole
+// address space (see findBlock).
+func usesBoundedScan(strategy allocation.Strategy) bool {
+	return strategy == "" || strategy == allocation.FirstFit || strategy == allocation.NextFit
+}
+
 // findBlock chooses the block to hand out within one address space.
 //
 // Both strategy paths search under scopeDigest, so a pool whose strategy
@@ -1043,8 +1079,12 @@ func utilizationPercent(total, consumed *big.Int) float64 {
 // The other strategies are defined over the whole pool — "the smallest region
 // that fits" and "the emptiest parent" cannot be known from a prefix of the
 // allocations — so they load the space and keep its cost.
+//
+// NextFit searches as FirstFit does here. A NextFit pool comes here only for
+// carveFromPool's search over every address space, which has no position. A
+// claim's NextFit search, and a child pool's carve, go through findClaimBlock.
 func findBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy) (*net.IPNet, error) {
-	if strategy != "" && strategy != allocation.FirstFit {
+	if !usesBoundedScan(strategy) {
 		existing, err := loadAllocationsInSpace(ctx, tx, poolKey, scopeDigest)
 		if err != nil {
 			return nil, err

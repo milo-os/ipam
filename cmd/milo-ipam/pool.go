@@ -175,7 +175,7 @@ claim fails.
 	f.IntVar(&minLen, "min-length", 0, "Minimum prefix length of the blocks claims and child pools take from this pool")
 	f.IntVar(&maxLen, "max-length", 0, "Maximum prefix length of the blocks claims and child pools take from this pool")
 	f.IntVar(&prefixLen, "prefix-length", 0, "Prefix length to carve from the parent (child pools)")
-	f.StringVar(&strategy, "strategy", "", "Allocation strategy: FirstFit|BestFit|LeastUtilized")
+	f.StringVar(&strategy, "strategy", "", "Allocation strategy: FirstFit|BestFit|LeastUtilized|NextFit")
 	f.StringVar(&visibility, "visibility", "", "Pool visibility: platform|consumer|shared")
 	f.StringArrayVar(&classNames, "class", nil, "Offer this pool to a class (repeatable). Capacity is unreachable without one")
 	f.StringArrayVar(&scopeArgs, "scope", nil, scopeFlagUsage("Constrain this pool to claims of these references"))

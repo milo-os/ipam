@@ -122,8 +122,32 @@ datumctl ipam pool create us-west \
 
 `--prefix-length` is the size carved from the parent; `--min-length` /
 `--max-length` bound the prefixes that claims and child pools may take from this
-pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`, or
-`LeastUtilized`).
+pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`,
+`LeastUtilized`, or `NextFit`).
+
+`NextFit` gives out the block after the last block that the pool gave, so a
+freed address goes back into use last. Records outside IPAM that still name the
+address then do not send its traffic to the next holder at once. A `NextFit`
+pool gives out one block size: IPAM refuses the pool unless both limits are set
+to that size, and it refuses a claim of another size. A pool of single IPv4
+addresses:
+
+```sh
+datumctl ipam pool create public-v4 \
+  --cidr 192.0.2.0/24 \
+  --min-length 32 --max-length 32 \
+  --strategy NextFit
+```
+
+The rule holds on every later update. To give out more than one size, set the
+strategy back to `FirstFit` in the same update that changes the limits.
+
+Set a pool to `NextFit` only after every IPAM replica runs a version that knows
+it. A replica of an earlier version gives a `NextFit` pool's claims the lowest
+free block. Before a rollback to an earlier version, set each `NextFit` pool
+back to `FirstFit`. Leave the table `ipam_pool_next_address` in place, so that
+the rollback needs no data step: do not run the Down section of migration
+`010_pool_next_address.sql`, which drops the table.
 
 Use `--visibility platform|consumer|shared` to control who can allocate from the
 pool, and `--dry-run` to preview without creating anything.

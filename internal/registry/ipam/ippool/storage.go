@@ -191,13 +191,7 @@ func (r *AllocatingIPPoolREST) Create(ctx context.Context, obj runtime.Object, c
 
 	span.SetAttributes(attribute.String(tracing.AttrClaimIPFamily, ipFamily))
 
-	cidr, err := r.allocator.AllocatePrefix(ctx, tx, allocator.PrefixRequest{
-		PoolKey:       parentKey,
-		PrefixLen:     pool.Spec.PrefixLength,
-		IPFamily:      ipFamily,
-		ClaimKey:      childKey,
-		AllocationKey: childKey,
-	})
+	cidr, err := r.allocator.AllocatePrefix(ctx, tx, childCarveRequest(parentKey, childKey, pool, ipFamily))
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		if registryerrors.IsUniqueViolation(err, registryerrors.HolderConstraint) {
@@ -281,6 +275,21 @@ func (r *AllocatingIPPoolREST) dryRunWithoutParent(ctx context.Context, pool *ip
 		}},
 	}
 	return pool, nil
+}
+
+// childCarveRequest is the request that carves the block of child, a pool
+// made with spec.parentPoolRef, out of its parent. Every carve of a child pool
+// goes through it: a request without Carve would follow a NextFit parent's
+// order and move its position.
+func childCarveRequest(parentKey, childKey string, child *ipam.IPPool, ipFamily string) allocator.PrefixRequest {
+	return allocator.PrefixRequest{
+		PoolKey:       parentKey,
+		PrefixLen:     child.Spec.PrefixLength,
+		IPFamily:      ipFamily,
+		ClaimKey:      childKey,
+		AllocationKey: childKey,
+		Carve:         true,
+	}
 }
 
 // setCarvedStatus records a successful carve of cidr out of parentName on a

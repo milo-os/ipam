@@ -342,3 +342,114 @@ func TestAPoolThatWithholdsSpaceIsStillDeletable(t *testing.T) {
 		t.Errorf("%d allocation row(s) outlived the pool", left)
 	}
 }
+
+// claimAddress gives claimKey one /32 of the pool, as a claim's create does,
+// and returns it.
+func claimAddress(t *testing.T, db *pgxpool.Pool, poolKey, claimKey string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	cidr, err := allocator.NewPostgresPrefixAllocator().AllocatePrefix(ctx, tx, allocator.PrefixRequest{
+		PoolKey: poolKey, PrefixLen: 32, IPFamily: "IPv4", ClaimKey: claimKey,
+	})
+	if err != nil {
+		t.Fatalf("claim %s: %v", claimKey, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit claim %s: %v", claimKey, err)
+	}
+	return cidr
+}
+
+// releaseAddress frees the block of claimKey, as a claim's delete does.
+func releaseAddress(t *testing.T, db *pgxpool.Pool, claimKey string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := allocator.NewPostgresPrefixAllocator().Release(ctx, tx, claimKey); err != nil {
+		t.Fatalf("release %s: %v", claimKey, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit release %s: %v", claimKey, err)
+	}
+}
+
+// A child pool's carve from a NextFit pool takes the lowest free block, as
+// FirstFit does, and leaves the pool's position. A NextFit carve would take
+// 192.0.2.4/32. A carve that moved the position, or a claim that fell back to
+// FirstFit, would give the next claim 192.0.2.1/32.
+func TestAChildPoolOfANextFitPoolTakesTheLowestFreeBlock(t *testing.T) {
+	db := testdb.Pool(t)
+	s := newPostgresPoolStorage(t, db)
+	ctx := poolCtx("tenant-a")
+
+	parent := rootPoolObj("next-fit", "192.0.2.0/29", ipam.IPv4)
+	parent.Spec.Allocation = ipam.AllocationSpec{Strategy: ipam.NextFit, MinPrefixLength: 32, MaxPrefixLength: 32}
+	if err := createPool(t, s, ctx, parent); err != nil {
+		t.Fatalf("create parent pool: %v", err)
+	}
+	poolKey := poolStorageKey("tenant-a", "next-fit")
+	for _, claim := range []string{"c0", "c1", "c2", "c3"} {
+		claimAddress(t, db, poolKey, "tenant-a/ipclaims/"+claim)
+	}
+	// 192.0.2.0/32 and 192.0.2.1/32 are free, and the position is 192.0.2.4.
+	releaseAddress(t, db, "tenant-a/ipclaims/c0")
+	releaseAddress(t, db, "tenant-a/ipclaims/c1")
+
+	obj, err := s.Create(ctx, childOf("next-fit", "child", 32), nil, &metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create child pool: %v", err)
+	}
+	if got := obj.(*ipam.IPPool).Status.AllocatedCIDR; got != "192.0.2.0/32" {
+		t.Errorf("child pool got %s, want 192.0.2.0/32, the lowest free block", got)
+	}
+	if got := claimAddress(t, db, poolKey, "tenant-a/ipclaims/c4"); got != "192.0.2.4/32" {
+		t.Errorf("claim got %s, want 192.0.2.4/32, the position the carve left", got)
+	}
+}
+
+// A pool switched to NextFit has no position, so its first search starts just
+// after its highest claim. A child pool above that claim does not count: had
+// it counted, the claim would get 192.0.2.4/32. FirstFit gives 192.0.2.0/32.
+func TestAChildPoolDoesNotMoveTheFirstNextFitSearch(t *testing.T) {
+	db := testdb.Pool(t)
+	s := newPostgresPoolStorage(t, db)
+	ctx := poolCtx("tenant-a")
+
+	parent := rootPoolObj("switched", "192.0.2.0/29", ipam.IPv4)
+	parent.Spec.Allocation = ipam.AllocationSpec{MinPrefixLength: 32, MaxPrefixLength: 32}
+	if err := createPool(t, s, ctx, parent); err != nil {
+		t.Fatalf("create parent pool: %v", err)
+	}
+	poolKey := poolStorageKey("tenant-a", "switched")
+	for _, claim := range []string{"c0", "c1", "c2"} {
+		claimAddress(t, db, poolKey, "tenant-a/ipclaims/"+claim)
+	}
+	obj, err := s.Create(ctx, childOf("switched", "child", 32), nil, &metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create child pool: %v", err)
+	}
+	if got := obj.(*ipam.IPPool).Status.AllocatedCIDR; got != "192.0.2.3/32" {
+		t.Fatalf("child pool got %s, want 192.0.2.3/32", got)
+	}
+	// The highest claim is now 192.0.2.1/32.
+	releaseAddress(t, db, "tenant-a/ipclaims/c0")
+	releaseAddress(t, db, "tenant-a/ipclaims/c2")
+	if _, _, err := updatePool(s, ctx, "switched", func(p *ipam.IPPool) {
+		p.Spec.Allocation.Strategy = ipam.NextFit
+	}); err != nil {
+		t.Fatalf("switch to NextFit: %v", err)
+	}
+
+	if got := claimAddress(t, db, poolKey, "tenant-a/ipclaims/c3"); got != "192.0.2.2/32" {
+		t.Errorf("claim got %s, want 192.0.2.2/32, the block after the highest claim", got)
+	}
+}

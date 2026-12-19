@@ -25,6 +25,10 @@ const (
 	// LeastUtilized returns a candidate from the parent range with the lowest
 	// allocation density, spreading load across parents.
 	LeastUtilized Strategy = "LeastUtilized"
+	// NextFit returns the first free aligned block after the last block given,
+	// and wraps to the start of the range, so a freed block goes back into use
+	// last.
+	NextFit Strategy = "NextFit"
 )
 
 var (

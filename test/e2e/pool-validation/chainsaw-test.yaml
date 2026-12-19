@@ -120,6 +120,40 @@ spec:
               ($error == null): true
               "(contains($stdout, 'OK: update of spec.ipFamily rejected'))": true
 
+    - name: next-fit-of-two-sizes
+      description: |
+        A NextFit pool gives out one block size, so a create whose limits
+        differ is refused with 422 Invalid.
+      try:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              . ../lib/ipam.sh
+              expect_rejected "$NAMESPACE" 422 'NextFit needs minPrefixLength and maxPrefixLength set and equal' \
+                'NextFit pool of two sizes' < test-data/next-fit-two-sizes-pool.yaml
+            check:
+              ($error == null): true
+              "(contains($stdout, 'OK: NextFit pool of two sizes rejected'))": true
+
+    - name: switch-to-next-fit-of-two-sizes
+      description: |
+        The rule holds on update: a pool whose limits differ cannot switch to
+        NextFit.
+      try:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              . ../lib/ipam.sh
+              expect_update_rejected "$NAMESPACE" 422 'NextFit needs minPrefixLength and maxPrefixLength set and equal' \
+                'switch to NextFit with two sizes' < test-data/patch-pool-next-fit.yaml
+            check:
+              ($error == null): true
+              "(contains($stdout, 'OK: switch to NextFit with two sizes rejected'))": true
+
     - name: update-mutable-strategy
       description: |
         The counterpart to the two above: allocation strategy is deliberately
@@ -134,7 +168,7 @@ spec:
         - script:
             content: |
               kubectl delete ippool \
-                test-valid-pool test-missing-cidr test-invalid-cidr \
+                test-valid-pool test-missing-cidr test-invalid-cidr test-next-fit-two-sizes \
                 --ignore-not-found >/dev/null 2>&1 || true
               echo "pool-validation cleanup done"
             check:

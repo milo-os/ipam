@@ -23,7 +23,7 @@ IPv6 are never mixed.
 ```go
 IPFamily        = IPv4 | IPv6
 AddressScope    = Public | Private
-Strategy        = FirstFit | BestFit | LeastUtilized
+Strategy        = FirstFit | BestFit | LeastUtilized | NextFit
 ReclaimPolicy   = Delete | Retain
 ClaimPhase      = Pending | Bound | Releasing | Error
 PoolPhase       = Pending | Ready | Exhausted | Error
@@ -54,7 +54,7 @@ The claim's CREATE response body contains the allocated CIDR.
 | `spec.prefixLength` | int (0–128) | child pools | Size to carve from the parent. |
 | `spec.allocation.minPrefixLength` | int | no | Shortest prefix length, so the largest block, that a claim or a child pool may take from this pool. Unset is no limit. See [Prefix limits](#prefix-limits). |
 | `spec.allocation.maxPrefixLength` | int | no | Longest prefix length, so the smallest block, that a claim or a child pool may take from this pool. Unset is no limit. See [Prefix limits](#prefix-limits). |
-| `spec.allocation.strategy` | Strategy | no | How free blocks are chosen. |
+| `spec.allocation.strategy` | Strategy | no | How free blocks are chosen. `FirstFit` is the default. See [Allocation strategies](#allocation-strategies). |
 | `spec.visibility` | `platform` \| `consumer` \| `shared` | no | Who may allocate from the pool. |
 | `spec.maxRetentionLease` | duration | no | Caps how long any allocation of this pool may stay retained, whatever its class asks for; see [Retention leases](#retention-leases). Positive, at most `8760h`. Lowering it brings forward the deadlines of allocations the pool already retains; raising or removing it moves none back. A cap also lets a claim override a Delete class that sets no lease to `Retain`. |
 | `status.phase` | PoolPhase | — | Lifecycle phase. |
@@ -81,6 +81,37 @@ A block that is already held stays.
   chain blocks of the root class's `defaultPrefixLength`. Its limits bound that
   length, not the claim's. A chain that has its pools for the claim's scope
   takes nothing from it.
+
+### Allocation strategies
+
+`spec.allocation.strategy` chooses which free block of the pool a claim gets.
+
+| Strategy | The block a claim gets |
+|----------|------------------------|
+| `FirstFit` | The lowest free block. The default. |
+| `BestFit` | The free block in the smallest free region that fits. |
+| `LeastUtilized` | A free block in the least used parent range. |
+| `NextFit` | The block after the last block that the pool gave. |
+
+With `FirstFit`, `BestFit` and `LeastUtilized`, a freed block usually goes to
+the next claim. DNS records, allow lists and clients that still name a freed
+address then send its traffic to the new holder.
+
+`NextFit` gives a freed block out last. At the end of the range, the order
+starts again at the start and skips the held blocks. A freed block comes back
+only when the order reaches it again. `NextFit` promises an order, not a time:
+a full pool gives the freed block to the next claim.
+
+- A `NextFit` pool gives out one block size. A create or an update of a
+  `NextFit` pool is refused with 422 `Invalid` unless `minPrefixLength` and
+  `maxPrefixLength` are both set and equal. A claim or a child pool of another
+  size gets the 400 `PrefixLengthRejected` of [Prefix limits](#prefix-limits).
+  To give out more than one size, set the strategy back to `FirstFit` in the
+  same write that changes the limits.
+- The position is kept for each address space of the pool. A delete does not
+  move it, and a claim that names its address does not move it.
+- A carve for a child pool takes the lowest free block, as with `FirstFit`,
+  and does not move the position.
 
 ## IPClaim
 
