@@ -129,8 +129,7 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 // lockAndDecodeIPPool does. For a request that searches, it also locks and
 // reads the search floor of its address space in the same round trip, queued
 // after the pool so the locks are taken in the order every caller takes them
-// (see findBlock), and then reads the NextFit position of the space. A carve
-// reads no position: its search treats NextFit as FirstFit.
+// (see findBlock), and then reads the NextFit position of the space.
 //
 // The floor is locked, and the position read, before the pool's strategy is
 // known. A pool whose strategy does not use them holds a lock nothing else
@@ -146,9 +145,7 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest)
 	b := &pgx.Batch{}
 	b.Queue(lockPoolSQL, poolKey)
 	b.Queue(lockSearchFloorSQL, poolKey, scopeDigest)
-	if !req.Carve {
-		b.Queue(readPositionSQL, poolKey, scopeDigest)
-	}
+	b.Queue(readPositionSQL, poolKey, scopeDigest)
 	br := tx.SendBatch(ctx, b)
 	defer func() { _ = br.Close() }()
 
@@ -160,10 +157,8 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest)
 	if read.floor, err = scanSearchFloor(br.QueryRow(), poolKey); err != nil {
 		return nil, searchRead{}, err
 	}
-	if !req.Carve {
-		if read.position, err = scanPosition(br.QueryRow(), poolKey); err != nil {
-			return nil, searchRead{}, err
-		}
+	if read.position, err = scanPosition(br.QueryRow(), poolKey); err != nil {
+		return nil, searchRead{}, err
 	}
 	if err := br.Close(); err != nil {
 		return nil, searchRead{}, fmt.Errorf("lock pool row: %w", err)
@@ -174,15 +169,14 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest)
 // findClaimBlock is findBlock for a claim or a child pool's carve, whose floor
 // and position lockPoolFloorAndPosition has already read. The writes the
 // search earns are returned rather than sent, for writeAllocation to send with
-// the other writes. A carve searches a NextFit pool as FirstFit (see
-// PrefixRequest.Carve).
+// the other writes.
 func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents []net.IPNet, strategy allocation.Strategy, floorAndPosition searchRead) (*net.IPNet, searchWrites, error) {
 	poolKey, scopeDigest, prefixLen := req.PoolKey, req.ScopeDigest, req.PrefixLen
 	if !usesBoundedScan(strategy) || scopeDigest == spaceAll {
 		cidr, err := findBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, strategy)
 		return cidr, searchWrites{}, err
 	}
-	if strategy == allocation.NextFit && !req.Carve {
+	if strategy == allocation.NextFit {
 		return findNextFitBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, floorAndPosition)
 	}
 	cidr, raise, err := firstFitClaimBlock(ctx, tx, poolKey, scopeDigest, parents, prefixLen, floorAndPosition.floor)

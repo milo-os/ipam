@@ -124,11 +124,6 @@ type PrefixRequest struct {
 	// is read under the pool's lock, so the cap judged is the one the
 	// allocation is retained under.
 	RequireRetentionCap bool
-
-	// Carve marks the block as a child pool's carve out of the pool. Its
-	// search treats NextFit as FirstFit, as carveFromPool's does, so it takes
-	// the lowest free block and reads and writes no NextFit position.
-	Carve bool
 }
 
 // searches reports whether the pool's strategy chooses the block. A request
