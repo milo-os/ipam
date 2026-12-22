@@ -154,10 +154,10 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest)
 		return nil, searchRead{}, err
 	}
 	read := searchRead{}
-	if read.floor, err = scanSearchFloor(br.QueryRow(), poolKey); err != nil {
+	if read.floor, err = scanAddress(br.QueryRow(), floorLabel, poolKey); err != nil {
 		return nil, searchRead{}, err
 	}
-	if read.position, err = scanPosition(br.QueryRow(), poolKey); err != nil {
+	if read.position, err = scanAddress(br.QueryRow(), positionLabel, poolKey); err != nil {
 		return nil, searchRead{}, err
 	}
 	if err := br.Close(); err != nil {
@@ -186,7 +186,7 @@ func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents [
 // firstFitClaimBlock is the bounded first-fit search of a claim, from the
 // floor lockPoolFloorAndPosition read. It seeds the floor when the space has
 // none.
-func firstFitClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, floor floorRead) (*net.IPNet, *floorRaise, error) {
+func firstFitClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, floor addressRead) (*net.IPNet, *floorRaise, error) {
 	observed, err := seededSearchFloor(ctx, tx, poolKey, scopeDigest, parents[0].IP, floor)
 	if err != nil {
 		return nil, nil, err
@@ -220,9 +220,13 @@ func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ip
 	b.Queue(insertAllocationSQL, insertAllocationArgs(req, cidr)...)
 	b.Queue(writeConsumedSQL, req.PoolKey, consumed.String())
 	b.Queue(updateObjectSQL, updateObjectArgs(req.PoolKey, poolData)...)
-	if writes.raises() {
-		raiseSQL, raiseArgs, _ := writes.raise.statement()
-		b.Queue(raiseSQL, raiseArgs...)
+	raising := false
+	if writes.raise != nil {
+		var raiseSQL string
+		var raiseArgs []any
+		if raiseSQL, raiseArgs, raising = writes.raise.statement(); raising {
+			b.Queue(raiseSQL, raiseArgs...)
+		}
 	}
 	if writes.next != nil {
 		b.Queue(writePositionSQL, req.PoolKey, req.ScopeDigest, writes.next.String())
@@ -231,14 +235,14 @@ func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ip
 	// Close on every path before the caller rolls back, which is the only
 	// statement a failed batch leaves valid; its repeated error is discarded.
 	defer func() { _ = br.Close() }()
-	return readAllocationWrites(br, req, cidr, writes)
+	return readAllocationWrites(br, req, cidr, writes, raising)
 }
 
 // readAllocationWrites reads writeAllocation's results in order and stops at
 // the first error. A failed batch repeats its first error on every later
 // result, with the same SQLSTATE and constraint, so only the first is
 // classified, by its position, the way the statement sent alone was.
-func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, writes searchWrites) error {
+func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, writes searchWrites, raising bool) error {
 	if _, err := br.Exec(); err != nil {
 		return insertAllocationError(req, cidr, err)
 	}
@@ -248,7 +252,7 @@ func readAllocationWrites(br pgx.BatchResults, req PrefixRequest, cidr string, w
 	if _, err := scanUpdateObject(br.QueryRow(), req.PoolKey); err != nil {
 		return fmt.Errorf("update pool capacity after allocation: write pool: %w", err)
 	}
-	if writes.raises() {
+	if raising {
 		if _, err := br.Exec(); err != nil {
 			return writes.raise.wrap(err)
 		}

@@ -274,15 +274,15 @@ func switchToNextFit(t *testing.T, db *pgxpool.Pool, poolKey string, prefixLen i
 // space, or "<none>". It reads the row as a claim's search does.
 func readPosition(t *testing.T, db *pgxpool.Pool, poolKey string) string {
 	t.Helper()
-	read, err := scanPosition(db.QueryRow(context.Background(), readPositionSQL,
-		poolKey, scope.EmptyAddressSpaceDigest()), poolKey)
+	read, err := scanAddress(db.QueryRow(context.Background(), readPositionSQL,
+		poolKey, scope.EmptyAddressSpaceDigest()), positionLabel, poolKey)
 	if err != nil {
 		t.Fatalf("read position: %v", err)
 	}
 	if !read.found {
 		return "<none>"
 	}
-	return read.next.String()
+	return read.addr.String()
 }
 
 // With no position row, as in a pool switched from FirstFit, the first search

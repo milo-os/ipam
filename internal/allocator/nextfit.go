@@ -7,7 +7,6 @@ package allocator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 
 	"github.com/jackc/pgx/v5"
@@ -27,31 +26,10 @@ const writePositionSQL = `INSERT INTO ipam_pool_next_address (pool_key, scope_di
 	 ON CONFLICT (pool_key, scope_digest)
 	 DO UPDATE SET next_address = EXCLUDED.next_address, updated_at = NOW()`
 
-// positionRead is what readPositionSQL returned: the position, or that there is
-// no row yet.
-type positionRead struct {
-	found bool
-	next  net.IP
-}
-
-// scanPosition reads readPositionSQL's row, however it was sent.
-func scanPosition(row pgx.Row, poolKey string) (positionRead, error) {
-	var text string
-	if err := row.Scan(&text); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return positionRead{}, nil
-		}
-		return positionRead{}, fmt.Errorf("read next address of %q: %w", poolKey, err)
-	}
-	// A value that does not parse leaves the position nil: search from the
-	// start of the range. Any position is safe, because the search wraps.
-	return positionRead{found: true, next: net.ParseIP(text)}, nil
-}
-
 // searchRead is what a claim's search starts from, read with the pool's lock.
 type searchRead struct {
-	floor    floorRead
-	position positionRead
+	floor    addressRead
+	position addressRead
 }
 
 // searchWrites are the writes a claim's search earned. writeAllocation sends
@@ -59,12 +37,6 @@ type searchRead struct {
 type searchWrites struct {
 	raise *floorRaise // the floor's raise, or nil
 	next  net.IP      // the NextFit position for the next search, or nil
-}
-
-// raises reports whether the search earned a floor raise to write. A raise
-// with no next address writes nothing (see floorRaise.statement).
-func (w searchWrites) raises() bool {
-	return w.raise != nil && w.raise.next != nil
 }
 
 // findNextFitBlock is findClaimBlock for a NextFit pool.
@@ -100,9 +72,9 @@ func findNextFitBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest strin
 // Reservations and carves do not count, because the order does not give them.
 // A reservation at the end of the range would send the search back to the
 // start.
-func nextFitStart(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, position positionRead) (net.IP, error) {
+func nextFitStart(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, position addressRead) (net.IP, error) {
 	if position.found {
-		return position.next, nil
+		return position.addr, nil
 	}
 	highest, found, err := highestClaim(ctx, tx, poolKey, scopeDigest)
 	if err != nil || !found {
