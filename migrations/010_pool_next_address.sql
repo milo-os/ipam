@@ -44,6 +44,9 @@ COMMENT ON TABLE ipam_pool_next_address IS
 
 -- +goose Down
 --
--- Dropping the table loses every position. Set each NextFit pool back to
--- FirstFit first: an earlier version does not read the table.
+-- Dropping the table loses every position. Never drop it while a replica of
+-- this version or a later one runs: each claim that searches reads the table
+-- before the pool's strategy is known, so without it every such claim fails,
+-- on every pool. Set each NextFit pool back to FirstFit and roll every
+-- replica back first: an earlier version does not read the table.
 DROP TABLE IF EXISTS ipam_pool_next_address;
