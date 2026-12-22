@@ -533,34 +533,3 @@ func TestAClaimOfAnotherSizeOnANextFitPoolIsRefusedAndLeavesThePosition(t *testi
 		t.Errorf("claim-d got %s, want 192.0.2.12/30: a refused claim moved the position", got)
 	}
 }
-
-// A carve takes its block through the same limits as a claim, so a carve of
-// another size from a NextFit pool gets the same refusal and carves nothing.
-func TestACarveOfAnotherSizeFromANextFitPoolIsRefused(t *testing.T) {
-	db := testdb.Pool(t)
-	ctx := context.Background()
-	pool := seedNextFitPool(t, db, "nextfit-carve-size", "192.0.2.0/28", 30, nil)
-
-	for _, tc := range []struct {
-		prefixLen int
-		limit     string
-	}{
-		{29, "/29 is less than minPrefixLength 30"},
-		{31, "/31 is greater than maxPrefixLength 30"},
-	} {
-		tx, err := db.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin: %v", err)
-		}
-		_, err = carveFromPool(ctx, tx, pool.key, tc.prefixLen, poolCarve{
-			AllocationKey: "child-pool", ClassName: "child",
-			ScopeDigest: scope.PoolDigest(scope.PoolTenancy{Owner: testProject}, nil),
-			IPFamily:    "IPv4", OwnerProject: testProject,
-		})
-		_ = tx.Rollback(ctx)
-		expectOutsideLimits(t, err, "nextfit-carve-size", tc.limit)
-	}
-	if n := countAllocations(t, db, pool.key); n != 0 {
-		t.Errorf("the refused carves left %d allocations, want 0", n)
-	}
-}

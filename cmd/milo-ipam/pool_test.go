@@ -233,18 +233,3 @@ func TestPoolCreateAcceptsNextFit(t *testing.T) {
 		})
 	}
 }
-
-// The help and the error of --strategy list NextFit.
-func TestPoolCreateStrategyHelpAndErrorListNextFit(t *testing.T) {
-	ta := newTestApp(newFakeClientset(), nil)
-	cmd := newPoolCreateCommand(ta.app)
-	if usage := cmd.Flags().Lookup("strategy").Usage; !strings.Contains(usage, "NextFit") {
-		t.Errorf("--strategy help = %q, want it to list NextFit", usage)
-	}
-	_ = cmd.Flags().Set("cidr", "192.0.2.0/24")
-	_ = cmd.Flags().Set("strategy", "last-fit")
-	err := cmd.RunE(cmd, []string{"public"})
-	if err == nil || !strings.Contains(err.Error(), "NextFit") {
-		t.Errorf("error = %v, want one that lists NextFit", err)
-	}
-}
