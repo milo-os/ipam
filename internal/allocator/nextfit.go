@@ -115,21 +115,12 @@ func nextFitStart(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, p
 // idx_ipam_cidr_alloc_pool_addr backwards and stops at the first claim of the
 // space. The index carries purpose and scope_digest, so the filter on them
 // reads the index alone.
-//
-// A child pool made with spec.parentPoolRef holds a row of purpose 'Claim'
-// too. It is a carve, so it does not count: its allocation_key names an
-// IPPool object, the test 002_class_model.sql tells a carve from a claim by.
-// The index does not carry allocation_key, so each row of purpose 'Claim' the
-// read reaches costs a read of its table row and a probe of ipam_objects. The
-// read runs only for a space with no position row, so no new index is needed.
 func highestClaim(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string) (net.IPNet, bool, error) {
 	blocks, err := queryAllocationCIDRs(ctx, tx,
-		`SELECT host(a.allocated_cidr) || '/' || masklen(a.allocated_cidr)
-		   FROM ipam_cidr_allocations a
-		  WHERE a.pool_key = $1 AND a.purpose = 'Claim' AND a.scope_digest = $2
-		    AND NOT EXISTS (SELECT 1 FROM ipam_objects o
-		                     WHERE o.key = a.allocation_key AND o.kind = 'IPPool')
-		  ORDER BY a.allocated_cidr DESC
+		`SELECT host(allocated_cidr) || '/' || masklen(allocated_cidr)
+		   FROM ipam_cidr_allocations
+		  WHERE pool_key = $1 AND purpose = 'Claim' AND scope_digest = $2
+		  ORDER BY allocated_cidr DESC
 		  LIMIT 1`,
 		poolKey, scopeDigest)
 	if err != nil || len(blocks) == 0 {
