@@ -1,8 +1,8 @@
 package allocator
 
-// The NextFit order: a claim gets the block after the last one its pool gave,
-// and the order wraps at the end of the range, so a freed block goes back into
-// use last (milo-os/ipam#241, docs/enhancements/241-next-address-order.md).
+// The NextFit order: a claim gets the block after the last one its pool gave.
+// The order wraps at the end of the range, so a freed block goes back into use
+// last (milo-os/ipam#241, docs/enhancements/241-next-address-order.md).
 
 import (
 	"context"
@@ -43,9 +43,9 @@ type searchWrites struct {
 //
 // The first search runs from the position to the end of the range. It did not
 // walk the addresses below the position, so it does not raise the floor. When
-// it finds nothing, the order wraps: the second search runs from the floor, as
-// a FirstFit search does, and raises the floor as FirstFit does. Either way
-// the next position is the address after the block given.
+// it finds nothing, the order wraps. The second search runs from the floor and
+// raises the floor, as a FirstFit search does. Either way, the next position
+// is the address after the block that it gave.
 func findNextFitBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, read searchRead) (*net.IPNet, searchWrites, error) {
 	start, err := nextFitStart(ctx, tx, poolKey, scopeDigest, parents, read.position)
 	if err != nil {
@@ -69,9 +69,11 @@ func findNextFitBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest strin
 // no row, just after the highest claim of the space. With no claim either, it
 // is nil, the start of the range.
 //
-// Reservations and carves do not count, because the order does not give them.
-// A reservation at the end of the range would send the search back to the
-// start.
+// Reservations and PoolCarve rows, the carves of pools that a class
+// provisions, do not count, because the order does not give them. A
+// reservation at the end of the range would send the search back to the
+// start. The block of a child pool made with spec.parentPoolRef counts: the
+// order gives it, and its row is a Claim row.
 func nextFitStart(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, position addressRead) (net.IP, error) {
 	if position.found {
 		return position.addr, nil
@@ -83,9 +85,10 @@ func nextFitStart(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, p
 	return allocation.AddressAfter(highest, parents), nil
 }
 
-// highestClaim returns the highest block a claim holds in the space. It reads
-// idx_ipam_cidr_alloc_pool_addr backwards and stops at the first claim of the
-// space. The index carries purpose and scope_digest, so the filter on them
+// highestClaim returns the highest block of a Claim row in the space: the
+// block of a claim, or of a child pool made with spec.parentPoolRef. It reads
+// idx_ipam_cidr_alloc_pool_addr backwards and stops at the first Claim row of
+// the space. The index carries purpose and scope_digest, so the filter on them
 // reads the index alone.
 func highestClaim(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string) (net.IPNet, bool, error) {
 	blocks, err := queryAllocationCIDRs(ctx, tx,

@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-// The position a NextFit search starts from after it gave a block: the address
-// after the block, or the start of the range after the last block of the range.
+// After a NextFit search gives a block, the next search starts at the address
+// after the block. After the last block of the range, it starts at the start
+// of the range.
 func TestAddressAfterABlock(t *testing.T) {
 	for _, tc := range []struct {
 		name, block, parent, want string

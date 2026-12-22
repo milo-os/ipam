@@ -74,9 +74,9 @@ type rtBudget struct {
 // under the pool lock (I) then has no use for.
 //
 // That round trip also reads the claim's NextFit position (milo-os/ipam#241).
-// The strategy is unknown until the pool row is decoded, so every claim that
-// searches (A to E, G, I to L) sends it, whatever its pool's strategy: one
-// statement more, no round trip more.
+// The strategy is in the pool row, which the same round trip reads. So every
+// claim that searches (A to E, G, I to L) sends the read, whatever its pool's
+// strategy. That is one statement more, and no round trip more.
 var claimRoundTripBudgets = map[string]rtBudget{
 	"A": {Statements: 50, RoundTrips: 37, Transactions: 3, Acquires: 7, LockRTs: 10},
 	"B": {Statements: 22, RoundTrips: 13, Transactions: 1, Acquires: 5, LockRTs: 8},

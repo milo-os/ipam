@@ -126,14 +126,14 @@ func (a *PostgresPrefixAllocator) AllocatePrefix(ctx context.Context, tx pgx.Tx,
 }
 
 // lockPoolFloorAndPosition locks the pool row and returns it decoded, as
-// lockAndDecodeIPPool does. For a request that searches, it also locks and
-// reads the search floor of its address space in the same round trip, queued
-// after the pool so the locks are taken in the order every caller takes them
-// (see findBlock), and then reads the NextFit position of the space.
+// lockAndDecodeIPPool does. For a request that searches, the same round trip
+// also locks and reads the space's search floor, and reads its NextFit
+// position. The floor's lock comes after the pool's, the order that every
+// caller takes them in (see findBlock).
 //
-// The floor is locked, and the position read, before the pool's strategy is
-// known. A pool whose strategy does not use them holds a lock nothing else
-// contends for: every writer of a pool's floors and positions, and every
+// It locks the floor and reads the position before it knows the pool's
+// strategy. A pool whose strategy does not use them holds a lock that nothing
+// else contends for. Every writer of a pool's floors and positions, and every
 // delete that lowers a floor, holds the pool's lock first.
 func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest) (*ipamv1alpha1.IPPool, searchRead, error) {
 	poolKey, scopeDigest := req.PoolKey, req.ScopeDigest
@@ -166,10 +166,10 @@ func lockPoolFloorAndPosition(ctx context.Context, tx pgx.Tx, req PrefixRequest)
 	return pool, read, nil
 }
 
-// findClaimBlock is findBlock for a claim or a child pool's carve, whose floor
-// and position lockPoolFloorAndPosition has already read. The writes the
-// search earns are returned rather than sent, for writeAllocation to send with
-// the other writes.
+// findClaimBlock is findBlock for a claim, or for the block of a child pool
+// made with spec.parentPoolRef. lockPoolFloorAndPosition has already read the
+// floor and the position. findClaimBlock returns the writes that the search
+// earns, and writeAllocation sends them with the other writes.
 func findClaimBlock(ctx context.Context, tx pgx.Tx, req PrefixRequest, parents []net.IPNet, strategy allocation.Strategy, floorAndPosition searchRead) (*net.IPNet, searchWrites, error) {
 	poolKey, scopeDigest, prefixLen := req.PoolKey, req.ScopeDigest, req.PrefixLen
 	if !usesBoundedScan(strategy) || scopeDigest == spaceAll {
@@ -198,16 +198,16 @@ func firstFitClaimBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest str
 	return cidr, &floorRaise{poolKey: poolKey, scopeDigest: scopeDigest, observed: observed, next: next}, nil
 }
 
-// writeAllocation records an allocation's writes in one round trip: the
-// allocation row, the pool's consumption total, the pool object with its
-// capacity (and its MODIFIED changelog row), the search floor's raise, and the
-// NextFit position.
+// writeAllocation records an allocation's writes in one round trip. In order,
+// they are the allocation row, the pool's consumption total, and the pool
+// object with its capacity and its MODIFIED changelog row. The search floor's
+// raise and the NextFit position come last.
 //
-// They keep the order they had as separate statements, except the floor
-// raise, which used to precede the reads before the insert. Moving it last
-// changes nothing another statement sees: this transaction holds the floor
-// row's lock, and the only trigger that writes floors fires on deleting an
-// allocation, which nothing here does.
+// The search learns the raise and the position before the reads that precede
+// the insert. Their place last changes nothing that another statement sees.
+// This transaction holds the floor row's lock, and no trigger writes the
+// position. The only trigger that writes floors fires on the delete of an
+// allocation, and nothing here deletes.
 func writeAllocation(ctx context.Context, tx pgx.Tx, req PrefixRequest, pool *ipamv1alpha1.IPPool, parents []net.IPNet, cidr string, consumed *big.Int, writes searchWrites) error {
 	defer metrics.ObserveQuery("allocate_tail_batch", time.Now())
 	setPoolCapacityStatus(pool, parents, consumed)
@@ -1079,8 +1079,10 @@ func usesBoundedScan(strategy allocation.Strategy) bool {
 // allocations — so they load the space and keep its cost.
 //
 // NextFit searches as FirstFit does here. A NextFit pool comes here only for
-// carveFromPool's search over every address space, which has no position. A
-// claim's NextFit search, and a child pool's carve, go through findClaimBlock.
+// carveFromPool, the carve of a pool that a class provisions. That search
+// covers every address space and has no position. A claim's NextFit search,
+// and the block of a child pool made with spec.parentPoolRef, go through
+// findClaimBlock.
 func findBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, strategy allocation.Strategy) (*net.IPNet, error) {
 	if !usesBoundedScan(strategy) {
 		existing, err := loadAllocationsInSpace(ctx, tx, poolKey, scopeDigest)

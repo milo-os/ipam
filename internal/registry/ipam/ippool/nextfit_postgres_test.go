@@ -45,8 +45,8 @@ func expectOneSizeRefusal(t *testing.T, err error) {
 	t.Errorf("422 %v has no cause on spec.allocation", err)
 }
 
-// A NextFit pool gives out one block size, so a create is refused unless both
-// limits are set and equal.
+// A NextFit pool gives out one block size, so IPAM refuses a create unless
+// the pool sets both limits to the same value.
 func TestANextFitPoolIsCreatedOnlyWithOneBlockSize(t *testing.T) {
 	s := newPostgresPoolStorage(t, testdb.Pool(t))
 	ctx := poolCtx("tenant-a")
@@ -74,8 +74,8 @@ func TestANextFitPoolIsCreatedOnlyWithOneBlockSize(t *testing.T) {
 	}
 }
 
-// The rule holds on update too: a write that leaves or puts a pool on NextFit
-// with limits that differ, or with one unset, is refused. A write that also
+// The rule holds on update too. IPAM refuses a write that leaves or puts a
+// pool on NextFit with limits that differ, or with one unset. A write that also
 // sets the pool back to FirstFit passes, so an operator leaves NextFit in one
 // step.
 func TestANextFitPoolKeepsOneBlockSizeOnUpdate(t *testing.T) {

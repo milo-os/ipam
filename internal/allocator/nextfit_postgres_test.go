@@ -36,7 +36,7 @@ func seedNextFitPool(t *testing.T, db *pgxpool.Pool, name, cidr string, prefixLe
 }
 
 // claim allocates one block of the pool's size and commits it. It returns ""
-// when the pool is exhausted.
+// when the pool has no free block.
 func (p nextFitPool) claim(t *testing.T, db *pgxpool.Pool, claim string) string {
 	t.Helper()
 	return allocateFamily(t, db, p.family, p.key, claim, p.prefixLen)
@@ -73,8 +73,8 @@ func TestANextFitPoolGivesTheFreedAddressLastPastAReservation(t *testing.T) {
 	}
 }
 
-// At the end of the range the order wraps to the start and skips the held
-// blocks, so the freed address comes back only after every other free one.
+// At the end of the range, the order wraps to the start and skips the held
+// blocks. So the freed address comes back only after every other free one.
 // FirstFit gives F the freed 192.0.2.2/32.
 func TestTheNextFitOrderWrapsAndSkipsTheHeldBlocks(t *testing.T) {
 	db := testdb.Pool(t)
@@ -153,8 +153,8 @@ func TestAHerdOfNextFitClaimsGetsDistinctBlocksInOrder(t *testing.T) {
 		}
 		got[cidrs[i]] = true
 	}
-	// The herd ran one claim at a time, so "each after the one before" is the
-	// run of addresses after the last one given before it, with no gap.
+	// The herd ran one claim at a time. So each claim got the address after
+	// the claim before it, and the herd's addresses have no gap.
 	for i := range herd {
 		want := "192.0.2." + itoa(3+i) + "/32"
 		if !got[want] {
@@ -201,8 +201,8 @@ func TestADeleteLowersTheFloorAndLeavesThePosition(t *testing.T) {
 	}
 }
 
-// The position is written in the claim's transaction, so a claim that rolls
-// back skips no block. FirstFit gives claim-d the freed 192.0.2.1/32.
+// The claim's transaction writes the position, so a claim that rolls back
+// skips no block. FirstFit gives claim-d the freed 192.0.2.1/32.
 func TestARolledBackNextFitClaimLeavesThePosition(t *testing.T) {
 	db := testdb.Pool(t)
 	ctx := context.Background()
@@ -286,10 +286,10 @@ func readPosition(t *testing.T, db *pgxpool.Pool, poolKey string) string {
 }
 
 // With no position row, as in a pool switched from FirstFit, the first search
-// starts just after the highest claim. A reservation and a carve above that
-// claim do not count: the order does not give them. FirstFit gives claim-d the
-// freed 192.0.2.1/32; a start after the carve at the end of the range would
-// wrap and give it too.
+// starts just after the highest claim. A reservation and a PoolCarve row above
+// that claim do not count: the order does not give them. FirstFit gives claim-d
+// the freed 192.0.2.1/32. A start after the PoolCarve row at the end of the
+// range would wrap and give it too.
 func TestWithNoPositionTheSearchStartsAfterTheHighestClaim(t *testing.T) {
 	db := testdb.Pool(t)
 	poolKey := seedPool(t, db, "nextfit-no-row", "192.0.2.0/29")
@@ -306,10 +306,9 @@ func TestWithNoPositionTheSearchStartsAfterTheHighestClaim(t *testing.T) {
 	}
 }
 
-// Any position is safe. One outside the range, below or above it, gives the
-// lowest free block, and the position after it lies inside the range: the
-// next claim gets the block after it, not the address freed meanwhile, which
-// FirstFit gives.
+// Any position is safe. A position below or above the range gives the lowest
+// free block, and the next position lies inside the range. The next claim gets
+// the block after that block. FirstFit gives it the address freed meanwhile.
 func TestAPositionOutsideTheRangeRecovers(t *testing.T) {
 	for _, tc := range []struct{ name, position string }{
 		{"below the range", "192.0.1.200"},
@@ -335,10 +334,10 @@ func TestAPositionOutsideTheRangeRecovers(t *testing.T) {
 	}
 }
 
-// A carve takes a block for a child pool out of every address space at once,
-// so it has no position: it takes the lowest block free in every space, as
-// FirstFit does, and moves no position. A NextFit search would carve
-// 192.0.2.5/32.
+// A carve for a pool that a class provisions takes its block out of every
+// address space at once, so it has no position. It takes the lowest block free
+// in every space, as FirstFit does, and moves no position. A NextFit search
+// would give 192.0.2.5/32.
 func TestACarveFromANextFitPoolTakesTheLowestFreeBlock(t *testing.T) {
 	db := testdb.Pool(t)
 	ctx := context.Background()
@@ -380,8 +379,8 @@ func TestACarveFromANextFitPoolTakesTheLowestFreeBlock(t *testing.T) {
 	}
 }
 
-// A /64 holds 2^64 addresses, so the order does not come back to the start in
-// practice, and a freed IPv6 address does not come back at all. FirstFit gives
+// A /64 holds 2^64 addresses, so in practice the order does not come back to
+// the start. A freed IPv6 address does not come back at all. FirstFit gives
 // each short-lived claim 2001:db8:0:1000::3.
 func TestEachShortLivedIPv6ClaimGetsANewAddress(t *testing.T) {
 	db := testdb.Pool(t)
@@ -506,7 +505,7 @@ func expectOutsideLimits(t *testing.T, err error, pool, limit string) {
 
 // A NextFit pool gives out one block size, and its limits refuse a claim of
 // another size before any search. The refused claim leaves the position:
-// claim-d gets the block after the last one given, not the freed
+// claim-d gets the block after the last one that the pool gave, not the freed
 // 192.0.2.4/30 that FirstFit gives.
 func TestAClaimOfAnotherSizeOnANextFitPoolIsRefusedAndLeavesThePosition(t *testing.T) {
 	db := testdb.Pool(t)

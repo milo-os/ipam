@@ -2,10 +2,10 @@
 --
 -- WHY
 --
--- A FirstFit claim gets the lowest free block, and every delete lowers the
--- search floor to the freed block, so the next claim gets the freed block
+-- A FirstFit claim gets the lowest free block. Every delete lowers the search
+-- floor to the freed block, so the next claim gets the freed block
 -- (milo-os/ipam#241). Records outside the service can still name a freed
--- address. A NextFit pool gives out the block after the last one it gave, and
+-- address. A NextFit pool gives out the block after the last one it gave. It
 -- wraps at the end of its range, so a freed block goes back into use last.
 -- This table holds that position.
 --
@@ -25,7 +25,8 @@
 -- block a claim gets, never whether it gets one.
 --
 -- No row means no NextFit claim has searched the space yet. The search then
--- starts just after the highest claim of the space, so no backfill is needed.
+-- starts just after the highest claim of the space, so the table needs no
+-- backfill.
 
 -- +goose Up
 CREATE TABLE IF NOT EXISTS ipam_pool_next_address (
@@ -45,8 +46,8 @@ COMMENT ON TABLE ipam_pool_next_address IS
 -- +goose Down
 --
 -- Dropping the table loses every position. Never drop it while a replica of
--- this version or a later one runs: each claim that searches reads the table
--- before the pool's strategy is known, so without it every such claim fails,
--- on every pool. Set each NextFit pool back to FirstFit and roll every
--- replica back first: an earlier version does not read the table.
+-- this version or a later one runs. Each claim that searches reads the table
+-- before IPAM knows the pool's strategy. Without the table, each such claim
+-- fails, on every pool. First set each NextFit pool back to FirstFit, and roll
+-- every replica back. An earlier version does not read the table.
 DROP TABLE IF EXISTS ipam_pool_next_address;

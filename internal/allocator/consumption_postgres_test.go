@@ -108,7 +108,7 @@ func allocate(t *testing.T, db *pgxpool.Pool, poolKey, claim string, prefixLen i
 }
 
 // allocateFamily is allocate from a pool of the given IP family. It commits
-// the block and returns it, or "" when the pool is exhausted.
+// the block and returns it, or "" when the pool has no free block.
 func allocateFamily(t *testing.T, db *pgxpool.Pool, family ipamv1alpha1.IPFamily, poolKey, claim string, prefixLen int) string {
 	t.Helper()
 	ctx := context.Background()

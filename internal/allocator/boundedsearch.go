@@ -25,10 +25,14 @@ const searchPageLimit = 100_000
 
 var errSearchDidNotAdvance = errors.New("bounded search exceeded its page limit without deciding")
 
-// boundedFirstFit finds the lowest free block of prefixLen bits, reading only
-// the allocations it examines. It returns the block FindFirstAvailableBlock
-// would return over the whole set, or ErrPoolExhausted, and the floor to
-// persist.
+// boundedFirstFit finds the lowest free block of prefixLen bits at or above
+// floor, and reads only the allocations that it examines. It returns the block
+// or ErrPoolExhausted, and the floor to persist.
+//
+// A FirstFit search passes a floor with no free address below it. Then the
+// block is the one that FindFirstAvailableBlock returns over the whole set. A
+// NextFit search passes its position, which can have free addresses below it,
+// and ignores the floor that comes back.
 func boundedFirstFit(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -174,8 +178,8 @@ type addressRead struct {
 	addr  net.IP
 }
 
-// scanAddress reads the row of lockSearchFloorSQL or readPositionSQL, however
-// it was sent. label names the read in an error.
+// scanAddress reads the row of lockSearchFloorSQL or readPositionSQL, in a
+// batch or alone. label names the read in an error.
 //
 // A value that does not parse leaves addr nil, and the search starts at the
 // start of the range. Both rows are safe at nil: a low floor costs a longer

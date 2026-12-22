@@ -149,9 +149,9 @@ var (
 	//   "resolve_chain_batch" — the root's offering pools and every chain
 	//                           level's identity row
 	//   "lock_pool_batch" — a searching claim's pool row lock, search floor
-	//                       lock and NextFit position; its wait for the pool
-	//                       lock is in here, where select_pool_for_update
-	//                       times it for everything else
+	//                       lock and NextFit position. It holds the claim's
+	//                       wait for the pool lock; select_pool_for_update
+	//                       times that wait for everything else
 	//   "allocate_read_batch" — the overlap read and the consumption total
 	//                           before an allocation is written
 	//   "allocate_tail_batch" — a claim's allocation row, consumption total,
