@@ -120,16 +120,16 @@ datumctl ipam pool create us-west \
   --strategy BestFit
 ```
 
-`--prefix-length` is the size carved from the parent; `--min-length` /
-`--max-length` bound the prefixes that claims and child pools may take from this
-pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`,
-`LeastUtilized`, or `NextFit`).
+`--prefix-length` is the size that the child pool takes from the parent.
+`--min-length` and `--max-length` bound the prefixes that claims and child pools
+may take from this pool. `--strategy` picks how IPAM chooses a free block:
+`FirstFit`, `BestFit`, `LeastUtilized` or `NextFit`.
 
 `NextFit` gives out the block after the last block that the pool gave, so a
 freed address goes back into use last. Records outside IPAM that still name the
 address then do not send its traffic to the next holder at once. A `NextFit`
-pool gives out one block size: IPAM refuses the pool unless both limits are set
-to that size, and it refuses a claim of another size. A pool of single IPv4
+pool gives out one block size. IPAM refuses the pool unless both limits name
+that size, and refuses a claim of another size. A pool of single IPv4
 addresses:
 
 ```sh
@@ -146,8 +146,8 @@ Set a pool to `NextFit` only after every IPAM replica runs a version that knows
 it. A replica of an earlier version gives a `NextFit` pool's claims the lowest
 free block. Before a rollback to an earlier version, set each `NextFit` pool
 back to `FirstFit`. Leave the table `ipam_pool_next_address` in place, so that
-the rollback needs no data step: do not run the Down section of migration
-`010_pool_next_address.sql`, which drops the table.
+the rollback needs no data step. Do not run the Down section of migration
+`010_pool_next_address.sql`: it drops the table.
 
 Use `--visibility platform|consumer|shared` to control who can allocate from the
 pool, and `--dry-run` to preview without creating anything.

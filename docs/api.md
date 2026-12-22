@@ -54,7 +54,7 @@ The claim's CREATE response body contains the allocated CIDR.
 | `spec.prefixLength` | int (0–128) | child pools | Size to carve from the parent. |
 | `spec.allocation.minPrefixLength` | int | no | Shortest prefix length, so the largest block, that a claim or a child pool may take from this pool. Unset is no limit. See [Prefix limits](#prefix-limits). |
 | `spec.allocation.maxPrefixLength` | int | no | Longest prefix length, so the smallest block, that a claim or a child pool may take from this pool. Unset is no limit. See [Prefix limits](#prefix-limits). |
-| `spec.allocation.strategy` | Strategy | no | How free blocks are chosen. `FirstFit` is the default. See [Allocation strategies](#allocation-strategies). |
+| `spec.allocation.strategy` | Strategy | no | How IPAM chooses a free block. `FirstFit` is the default. See [Allocation strategies](#allocation-strategies). |
 | `spec.visibility` | `platform` \| `consumer` \| `shared` | no | Who may allocate from the pool. |
 | `spec.maxRetentionLease` | duration | no | Caps how long any allocation of this pool may stay retained, whatever its class asks for; see [Retention leases](#retention-leases). Positive, at most `8760h`. Lowering it brings forward the deadlines of allocations the pool already retains; raising or removing it moves none back. A cap also lets a claim override a Delete class that sets no lease to `Retain`. |
 | `status.phase` | PoolPhase | — | Lifecycle phase. |
@@ -102,17 +102,17 @@ starts again at the start and skips the held blocks. A freed block comes back
 only when the order reaches it again. `NextFit` promises an order, not a time:
 a full pool gives the freed block to the next claim.
 
-- A `NextFit` pool gives out one block size. A create or an update of a
-  `NextFit` pool is refused with 422 `Invalid` unless `minPrefixLength` and
-  `maxPrefixLength` are both set and equal. A claim or a child pool of another
+- A `NextFit` pool gives out one block size. IPAM refuses a create or an
+  update of a `NextFit` pool with 422 `Invalid`, unless the pool sets
+  `minPrefixLength` and `maxPrefixLength` to the same value. A claim or a child pool of another
   size gets the 400 `PrefixLengthRejected` of [Prefix limits](#prefix-limits).
   To give out more than one size, set the strategy back to `FirstFit` in the
   same write that changes the limits.
-- The position is kept for each address space of the pool. A delete does not
+- IPAM keeps a position for each address space of the pool. A delete does not
   move it, and a claim that names its address does not move it.
 - A child pool made with `spec.parentPoolRef` takes its block in the order, as
   a claim does. A carve for a pool that a class provisions takes the lowest
-  block free in every address space, as with `FirstFit`, and does not move the
+  block free in every address space, as with `FirstFit`. It does not move the
   position.
 
 ## IPClaim
