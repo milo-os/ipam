@@ -5,6 +5,7 @@ package allocator
 // last (milo-os/ipam#241, docs/enhancements/241-next-address-order.md).
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -41,9 +42,10 @@ type searchWrites struct {
 
 // findNextFitBlock is findClaimBlock for a NextFit pool.
 //
-// The first search runs from the position to the end of the range. It did not
-// walk the addresses below the position, so it does not raise the floor. When
-// it finds nothing, the order wraps. The second search runs from the floor and
+// The first search runs from the position to the end of the range, or from the
+// floor when the floor is higher (firstSearchStart). It did not walk the
+// addresses below the position, so it does not raise the floor. When it finds
+// nothing, the order wraps. The second search runs from the floor and
 // raises the floor, as a FirstFit search does. Either way, the next position
 // is the address after the block that it gave.
 func findNextFitBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, parents []net.IPNet, prefixLen int, read searchRead) (*net.IPNet, searchWrites, error) {
@@ -51,7 +53,7 @@ func findNextFitBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest strin
 	if err != nil {
 		return nil, searchWrites{}, err
 	}
-	cidr, _, err := boundedFirstFit(ctx, tx, poolKey, scopeDigest, parents, prefixLen, start)
+	cidr, _, err := boundedFirstFit(ctx, tx, poolKey, scopeDigest, parents, prefixLen, firstSearchStart(start, read.floor))
 	if err == nil {
 		return cidr, searchWrites{next: allocation.AddressAfter(*cidr, parents)}, nil
 	}
@@ -65,8 +67,23 @@ func findNextFitBlock(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest strin
 	return cidr, searchWrites{raise: raise, next: allocation.AddressAfter(*cidr, parents)}, nil
 }
 
-// nextFitStart is where the first NextFit search starts: the position, or with
-// no row, just after the highest claim of the space. With no claim either, it
+// firstSearchStart is where the first NextFit search starts: the higher of
+// start and the floor. No address below the floor is free, so the search gives
+// the same block from either. On a large, nearly full pool, a start below the
+// floor pages through held blocks under the pool's lock. A nil start is the
+// start of the range.
+func firstSearchStart(start net.IP, floor addressRead) net.IP {
+	if floor.addr == nil {
+		return start
+	}
+	if start == nil || bytes.Compare(start.To16(), floor.addr.To16()) < 0 {
+		return floor.addr
+	}
+	return start
+}
+
+// nextFitStart is where the NextFit order resumes: the position, or with no
+// row, just after the highest claim of the space. With no claim either, it
 // is nil, the start of the range.
 //
 // Reservations and PoolCarve rows, the carves of pools that a class

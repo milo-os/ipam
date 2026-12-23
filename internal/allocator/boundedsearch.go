@@ -31,8 +31,9 @@ var errSearchDidNotAdvance = errors.New("bounded search exceeded its page limit 
 //
 // A FirstFit search passes a floor with no free address below it. Then the
 // block is the one that FindFirstAvailableBlock returns over the whole set. A
-// NextFit search passes its position, which can have free addresses below it,
-// and ignores the floor that comes back.
+// NextFit search passes its position, or the floor when the floor is higher.
+// The position can have free addresses below it, so that search ignores the
+// floor that comes back.
 func boundedFirstFit(
 	ctx context.Context,
 	tx pgx.Tx,
