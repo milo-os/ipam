@@ -166,6 +166,76 @@ func TestAHerdOfNextFitClaimsGetsDistinctBlocksInOrder(t *testing.T) {
 	}
 }
 
+// A claim reads the position after it takes the pool's lock, so a claim that
+// waits on the lock reads the position its holder wrote. The holder takes
+// 192.0.2.3/32, frees it and commits while the waiter waits. The waiter gets
+// 192.0.2.4/32. A claim that reads the position before the lock reads
+// 192.0.2.3, and gets the freed 192.0.2.3/32. The herd test does not see this
+// order, because nothing frees a block during its race.
+func TestAClaimThatWaitsOnThePoolLockReadsThePositionOfItsHolder(t *testing.T) {
+	db := testdb.Pool(t, testdb.MaxConns(4))
+	ctx := context.Background()
+	pool := seedNextFitPool(t, db, "nextfit-holder", "192.0.2.0/29", 32, nil)
+	for _, c := range []string{"claim-a", "claim-b", "claim-c"} {
+		pool.claim(t, db, c)
+	}
+
+	holder, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	held, err := NewPostgresPrefixAllocator().AllocatePrefix(ctx, holder, PrefixRequest{
+		PoolKey: pool.key, PrefixLen: 32, IPFamily: "IPv4",
+		ClaimKey: "claim-holder", AllocationKey: "claim-holder", OwnerProject: testProject,
+	})
+	if err != nil || held != "192.0.2.3/32" {
+		t.Fatalf("holder got %s, %v; want 192.0.2.3/32", held, err)
+	}
+
+	waiter := make(chan claimOutcome, 1)
+	go func() { waiter <- claimAndCommit(ctx, db, pool.key, "claim-waiter") }()
+	testdb.WaitForLockWaiters(t, db, 1)
+
+	if _, err := NewPostgresPrefixAllocator().Release(ctx, holder, "claim-holder"); err != nil {
+		t.Fatalf("holder frees its block: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit holder: %v", err)
+	}
+
+	got := <-waiter
+	if got.err != nil {
+		t.Fatalf("waiter: %v", got.err)
+	}
+	if got.cidr != "192.0.2.4/32" {
+		t.Errorf("waiter got %s, want 192.0.2.4/32, the address after the holder's block", got.cidr)
+	}
+}
+
+type claimOutcome struct {
+	cidr string
+	err  error
+}
+
+// claimAndCommit claims one /32 from the pool in its own transaction and
+// commits it.
+func claimAndCommit(ctx context.Context, db *pgxpool.Pool, poolKey, claimKey string) claimOutcome {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return claimOutcome{err: err}
+	}
+	cidr, err := NewPostgresPrefixAllocator().AllocatePrefix(ctx, tx, PrefixRequest{
+		PoolKey: poolKey, PrefixLen: 32, IPFamily: "IPv4",
+		ClaimKey: claimKey, AllocationKey: claimKey, OwnerProject: testProject,
+	})
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return claimOutcome{err: err}
+	}
+	return claimOutcome{cidr: cidr, err: tx.Commit(ctx)}
+}
+
 // The floor is a cache that every delete lowers. The position is state that a
 // delete must not move. One delete on a NextFit pool shows both rows following
 // their opposite rules.
