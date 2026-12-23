@@ -149,6 +149,11 @@ back to `FirstFit`. Leave the table `ipam_pool_next_address` in place, so that
 the rollback needs no data step. Do not run the Down section of migration
 `010_pool_next_address.sql`: it drops the table.
 
+A pool keeps its row in `ipam_pool_next_address`, the address that its next
+search starts from, after you set the pool back to `FirstFit`. If you set the
+pool to `NextFit` again later, its first claim starts at that old address. So
+that claim can get an address that was freed recently.
+
 Use `--visibility platform|consumer|shared` to control who can allocate from the
 pool, and `--dry-run` to preview without creating anything.
 
