@@ -29,6 +29,13 @@
 -- backfill.
 
 -- +goose Up
+--
+-- The foreign key takes a SHARE ROW EXCLUSIVE lock on ipam_objects. Behind an
+-- open writer, that lock waits, and every later writer waits behind it. So
+-- the migration stops after 5 seconds instead. The migrate init container then
+-- fails, and Kubernetes runs it again. SET LOCAL ends with goose's transaction.
+SET LOCAL lock_timeout = '5s';
+
 CREATE TABLE IF NOT EXISTS ipam_pool_next_address (
     -- ON DELETE CASCADE: a later pool with the same key starts with no
     -- position.
