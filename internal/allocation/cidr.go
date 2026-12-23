@@ -25,6 +25,12 @@ const (
 	// LeastUtilized returns a candidate from the parent range with the lowest
 	// allocation density, spreading load across parents.
 	LeastUtilized Strategy = "LeastUtilized"
+	// NextFit selects the first free aligned block after the last block that
+	// the pool gave, and wraps to the start of the range. So a freed block goes
+	// back into use last. This package keeps no position, and its searches
+	// treat NextFit as FirstFit. The caller keeps the position, starts a Scan
+	// at it, and gets the next position from AddressAfter.
+	NextFit Strategy = "NextFit"
 )
 
 var (

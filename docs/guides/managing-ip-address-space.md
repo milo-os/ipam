@@ -120,10 +120,39 @@ datumctl ipam pool create us-west \
   --strategy BestFit
 ```
 
-`--prefix-length` is the size carved from the parent; `--min-length` /
-`--max-length` bound the prefixes that claims and child pools may take from this
-pool; `--strategy` picks how free blocks are chosen (`FirstFit`, `BestFit`, or
-`LeastUtilized`).
+`--prefix-length` is the size that the child pool takes from the parent.
+`--min-length` and `--max-length` bound the prefixes that claims and child pools
+may take from this pool. `--strategy` picks how IPAM chooses a free block:
+`FirstFit`, `BestFit`, `LeastUtilized` or `NextFit`.
+
+`NextFit` gives out the block after the last block that the pool gave, so a
+freed address goes back into use last. Records outside IPAM that still name the
+address then do not send its traffic to the next holder at once. A `NextFit`
+pool gives out one block size. IPAM refuses the pool unless both limits name
+that size, and refuses a claim of another size. A pool of single IPv4
+addresses:
+
+```sh
+datumctl ipam pool create public-v4 \
+  --cidr 192.0.2.0/24 \
+  --min-length 32 --max-length 32 \
+  --strategy NextFit
+```
+
+The rule holds on every later update. To give out more than one size, set the
+strategy back to `FirstFit` in the same update that changes the limits.
+
+Set a pool to `NextFit` only after every IPAM replica runs a version that knows
+it. A replica of an earlier version gives a `NextFit` pool's claims the lowest
+free block. Before a rollback to an earlier version, set each `NextFit` pool
+back to `FirstFit`. Leave the table `ipam_pool_next_address` in place, so that
+the rollback needs no data step. Do not run the Down section of migration
+`010_pool_next_address.sql`: it drops the table.
+
+A pool keeps its row in `ipam_pool_next_address`, the address that its next
+search starts from, after you set the pool back to `FirstFit`. If you set the
+pool to `NextFit` again later, its first claim starts at that old address. So
+that claim can get an address that was freed recently.
 
 Use `--visibility platform|consumer|shared` to control who can allocate from the
 pool, and `--dry-run` to preview without creating anything.

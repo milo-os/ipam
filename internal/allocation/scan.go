@@ -16,8 +16,8 @@ var ErrScanClosed = errors.New("scan has already decided")
 // restore the whole-set cost.
 var ErrScanOutOfOrder = errors.New("blocks must arrive in ascending address order")
 
-// Scan is a first-fit search over one pool. The caller runs the loop and
-// supplies allocations from its own storage:
+// Scan is a first-fit search over one pool, from an optional start address.
+// The caller runs the loop and supplies allocations from its own storage:
 //
 //	for !s.Done() {
 //		parent, from, ok := s.Need()
@@ -32,9 +32,10 @@ var ErrScanOutOfOrder = errors.New("blocks must arrive in ascending address orde
 // The work scales with what the search examines rather than with what the pool
 // holds, so a caller reads one page at a time and stops early.
 //
-// Scan answers what FirstFit answers, and nothing else. BestFit and
-// LeastUtilized are defined over the whole pool, so no prefix of the
-// allocations determines their answer.
+// Scan answers what FirstFit answers from its floor, and nothing else. A
+// NextFit caller starts a Scan at its position to get the lowest free block at
+// or above it. The answers of BestFit and LeastUtilized depend on the whole
+// pool, so no prefix of the allocations determines them.
 //
 // Reservations arrive through Feed like any other block, because this service
 // stores them as rows.
@@ -69,13 +70,16 @@ type Scan struct {
 
 // NewScan starts a first-fit search for a block of prefixLen bits.
 //
-// floor is an optional hint that no free address exists below it:
+// floor is an optional start address. The scan does not look below it, and
+// nil starts at the start of the range. A FirstFit caller passes a hint that
+// no free address exists below it:
 //
 //   - Too low costs a longer scan, so nil and a stale value are both safe.
 //   - Too high silently skips free space.
 //
-// Nothing in this package computes a floor. The caller owns that claim and the
-// invariant behind it.
+// A NextFit caller passes its position, and skips the free space below it on
+// purpose. Nothing in this package computes a floor. The caller owns that
+// choice and the invariant behind it.
 func NewScan(parents []net.IPNet, prefixLen int, floor net.IP) (*Scan, error) {
 	if len(parents) == 0 {
 		return nil, ErrNoParent

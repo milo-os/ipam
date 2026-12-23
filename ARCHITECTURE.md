@@ -75,7 +75,7 @@ ipam/
 │   ├── allocation/                  # Pure Go library — ZERO k8s or pg imports
 │   │   ├── cidr.go                  # FindFreePrefix, SplitPrefix, PrefixUtilization
 │   │   ├── asn.go                   # FindFreeASN, ASNRange, NextASN
-│   │   ├── strategy.go              # Strategy type: BestFit, FirstFit, LeastUtilized
+│   │   ├── strategy.go              # Strategy type: BestFit, FirstFit, LeastUtilized, NextFit
 │   │   ├── errors.go                # ErrNoCapacity, ErrPrefixTooLarge, ErrNotFound
 │   │   ├── cidr_test.go             # Table-driven tests for all CIDR functions
 │   │   └── asn_test.go              # Table-driven tests for ASN allocation
@@ -296,8 +296,8 @@ const (
 // AllocationDefaults defines default parameters for CIDR sub-allocation from a prefix.
 type AllocationDefaults struct {
 	// Strategy selects the allocation algorithm.
-	// Valid values: BestFit, FirstFit, LeastUtilized.
-	// Defaults to BestFit.
+	// Valid values: BestFit, FirstFit, LeastUtilized, NextFit.
+	// Defaults to FirstFit.
 	Strategy AllocationStrategy
 
 	// MinPrefixLength is the minimum prefix length (most-specific CIDR) that
@@ -326,6 +326,9 @@ const (
 	// AllocationStrategyLeastUtilized selects from the least-utilized parent
 	// when multiple parents are eligible (via prefixSelector).
 	AllocationStrategyLeastUtilized AllocationStrategy = "LeastUtilized"
+	// AllocationStrategyNextFit selects the block after the last block that
+	// the pool gave, so a freed block goes back into use last.
+	AllocationStrategyNextFit AllocationStrategy = "NextFit"
 )
 
 // IPPrefixClassStatus reflects observed state.
@@ -867,8 +870,12 @@ const (
 	// FindFreePrefix itself (that function operates on a single parent).
 	StrategyLeastUtilized Strategy = "LeastUtilized"
 
+	// StrategyNextFit selects the block after the last block that the pool
+	// gave, and wraps at the end of the range. The caller keeps the position.
+	StrategyNextFit Strategy = "NextFit"
+
 	// DefaultStrategy is the fallback when no strategy is specified.
-	DefaultStrategy = StrategyBestFit
+	DefaultStrategy = StrategyFirstFit
 )
 ```
 

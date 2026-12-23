@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,12 +24,11 @@ import (
 // unprefixed key would be one no deployment writes.
 const testProject = "platform"
 
-func seedPool(t *testing.T, db *pgxpool.Pool, name, cidr string) string {
+// seedPool seeds a ready root pool over cidr, in the IP family of cidr. Each
+// edit then changes the pool's spec, as a test needs.
+func seedPool(t *testing.T, db *pgxpool.Pool, name, cidr string, edits ...func(*ipamv1alpha1.IPPoolSpec)) string {
 	t.Helper()
-	family := ipamv1alpha1.IPv4
-	if cidr[0] == 'f' {
-		family = ipamv1alpha1.IPv6
-	}
+	family := familyOf(cidr)
 	obj := &ipamv1alpha1.IPPool{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "ipam.miloapis.com/v1alpha1", Kind: "IPPool"},
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -36,6 +36,9 @@ func seedPool(t *testing.T, db *pgxpool.Pool, name, cidr string) string {
 		Status: ipamv1alpha1.IPPoolStatus{
 			Phase: ipamv1alpha1.PoolReady, AllocatedCIDR: cidr, IPFamily: family,
 		},
+	}
+	for _, edit := range edits {
+		edit(&obj.Spec)
 	}
 	data, err := json.Marshal(obj)
 	if err != nil {
@@ -48,6 +51,14 @@ func seedPool(t *testing.T, db *pgxpool.Pool, name, cidr string) string {
 		t.Fatalf("seed pool: %v", err)
 	}
 	return key
+}
+
+// familyOf is the IP family of cidr.
+func familyOf(cidr string) ipamv1alpha1.IPFamily {
+	if strings.Contains(cidr, ":") {
+		return ipamv1alpha1.IPv6
+	}
+	return ipamv1alpha1.IPv4
 }
 
 // measureNow recomputes consumption from the full allocation set, the way the
@@ -93,13 +104,20 @@ func storedConsumption(t *testing.T, db *pgxpool.Pool, poolKey string) string {
 
 func allocate(t *testing.T, db *pgxpool.Pool, poolKey, claim string, prefixLen int) string {
 	t.Helper()
+	return allocateFamily(t, db, ipamv1alpha1.IPv4, poolKey, claim, prefixLen)
+}
+
+// allocateFamily is allocate from a pool of the given IP family. It commits
+// the block and returns it, or "" when the pool has no free block.
+func allocateFamily(t *testing.T, db *pgxpool.Pool, family ipamv1alpha1.IPFamily, poolKey, claim string, prefixLen int) string {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	cidr, err := NewPostgresPrefixAllocator().AllocatePrefix(ctx, tx, PrefixRequest{
-		PoolKey: poolKey, PrefixLen: prefixLen, IPFamily: "IPv4",
+		PoolKey: poolKey, PrefixLen: prefixLen, IPFamily: string(family),
 		ClaimKey: claim, AllocationKey: claim, OwnerProject: testProject,
 	})
 	if err != nil {

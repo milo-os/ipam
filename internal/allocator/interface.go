@@ -126,6 +126,12 @@ type PrefixRequest struct {
 	RequireRetentionCap bool
 }
 
+// searches reports whether the pool's strategy chooses the block. A request
+// that names its Address searches nothing.
+func (r PrefixRequest) searches() bool {
+	return r.Address == ""
+}
+
 // PrefixAllocator atomically reserves a sub-CIDR from an IPPool.
 type PrefixAllocator interface {
 	// AllocatePrefix reserves a sub-prefix of req.PrefixLen bits within the

@@ -6,10 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"go.miloapis.com/ipam/internal/scope"
-	"go.miloapis.com/ipam/internal/tenant"
 	"go.miloapis.com/ipam/internal/testdb"
 	"go.miloapis.com/ipam/pkg/apis/ipam"
 	ipamv1alpha1 "go.miloapis.com/ipam/pkg/apis/ipam/v1alpha1"
@@ -44,34 +42,6 @@ func allocateInSpace(t *testing.T, db *pgxpool.Pool, poolKey, claim, digest stri
 		t.Fatalf("commit: %v", err)
 	}
 	return cidr
-}
-
-// seedPoolWithStrategy seeds a pool whose allocation strategy is not FirstFit,
-// which takes the whole-set search path rather than the paged one.
-func seedPoolWithStrategy(t *testing.T, db *pgxpool.Pool, name, cidr string, strategy ipamv1alpha1.AllocationStrategy) string {
-	t.Helper()
-	pool := &ipamv1alpha1.IPPool{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "ipam.miloapis.com/v1alpha1", Kind: "IPPool"},
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: ipamv1alpha1.IPPoolSpec{
-			CIDR: cidr, IPFamily: ipamv1alpha1.IPv4,
-			Allocation: ipamv1alpha1.AllocationSpec{Strategy: strategy},
-		},
-		Status: ipamv1alpha1.IPPoolStatus{
-			Phase: ipamv1alpha1.PoolReady, AllocatedCIDR: cidr, IPFamily: ipamv1alpha1.IPv4,
-		},
-	}
-	data, err := json.Marshal(pool)
-	if err != nil {
-		t.Fatalf("marshal pool: %v", err)
-	}
-	key := tenant.Identity{Name: testProject}.ResourceKey("ippools", name)
-	if _, err := db.Exec(context.Background(),
-		`INSERT INTO ipam_objects (key, kind, name, data) VALUES ($1,'IPPool',$2,$3)`,
-		key, name, data); err != nil {
-		t.Fatalf("seed pool: %v", err)
-	}
-	return key
 }
 
 // withhold inserts a row that is not a claim — a reservation, or the carve
@@ -129,7 +99,9 @@ func TestOneSpaceDoesNotShareAnAddress(t *testing.T) {
 // or a pool reports itself exhausted on another space's allocations.
 func TestTheWholeSetSearchIsAlsoPerSpace(t *testing.T) {
 	db := testdb.Pool(t)
-	poolKey := seedPoolWithStrategy(t, db, "spaces-bestfit", "10.72.0.0/16", ipamv1alpha1.BestFit)
+	poolKey := seedPool(t, db, "spaces-bestfit", "10.72.0.0/16", func(spec *ipamv1alpha1.IPPoolSpec) {
+		spec.Allocation.Strategy = ipamv1alpha1.BestFit
+	})
 
 	a := allocateInSpace(t, db, poolKey, "claim-a", spaceOf("net-a"), 24)
 	b := allocateInSpace(t, db, poolKey, "claim-b", spaceOf("net-b"), 24)

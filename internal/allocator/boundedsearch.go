@@ -25,10 +25,15 @@ const searchPageLimit = 100_000
 
 var errSearchDidNotAdvance = errors.New("bounded search exceeded its page limit without deciding")
 
-// boundedFirstFit finds the lowest free block of prefixLen bits, reading only
-// the allocations it examines. It returns the block FindFirstAvailableBlock
-// would return over the whole set, or ErrPoolExhausted, and the floor to
-// persist.
+// boundedFirstFit finds the lowest free block of prefixLen bits at or above
+// floor, and reads only the allocations that it examines. It returns the block
+// or ErrPoolExhausted, and the floor to persist.
+//
+// A FirstFit search passes a floor with no free address below it. Then the
+// block is the one that FindFirstAvailableBlock returns over the whole set. A
+// NextFit search passes its position, or the floor when the floor is higher.
+// The position can have free addresses below it, so that search ignores the
+// floor that comes back.
 func boundedFirstFit(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -161,24 +166,34 @@ const lockSearchFloorSQL = `SELECT host(floor) FROM ipam_pool_search_floor
 	  WHERE pool_key = $1 AND scope_digest = $2
 	  FOR UPDATE`
 
-// floorRead is what lockSearchFloorSQL returned: the floor, or that there is
-// no row yet.
-type floorRead struct {
+// The labels of scanAddress's errors, one for each row that it reads.
+const (
+	floorLabel    = "lock search floor for" // lockSearchFloorSQL
+	positionLabel = "read next address of"  // readPositionSQL
+)
+
+// addressRead is what a read of one address row returned: the address, or that
+// there is no row yet. The row is a search floor or a NextFit position.
+type addressRead struct {
 	found bool
-	floor net.IP
+	addr  net.IP
 }
 
-// scanSearchFloor reads lockSearchFloorSQL's row, however it was sent.
-func scanSearchFloor(row pgx.Row, poolKey string) (floorRead, error) {
+// scanAddress reads the row of lockSearchFloorSQL or readPositionSQL, in a
+// batch or alone. label names the read in an error.
+//
+// A value that does not parse leaves addr nil, and the search starts at the
+// start of the range. Both rows are safe at nil: a low floor costs a longer
+// search, and a NextFit search wraps.
+func scanAddress(row pgx.Row, label, poolKey string) (addressRead, error) {
 	var text string
 	if err := row.Scan(&text); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return floorRead{}, nil
+			return addressRead{}, nil
 		}
-		return floorRead{}, fmt.Errorf("lock search floor for %q: %w", poolKey, err)
+		return addressRead{}, fmt.Errorf("%s %q: %w", label, poolKey, err)
 	}
-	// A value that does not parse leaves the floor nil: search from the base.
-	return floorRead{found: true, floor: net.ParseIP(text)}, nil
+	return addressRead{found: true, addr: net.ParseIP(text)}, nil
 }
 
 // lockSearchFloor takes the floor row's lock and returns its value. Call it
@@ -188,7 +203,7 @@ func scanSearchFloor(row pgx.Row, poolKey string) (floorRead, error) {
 // read first, because it is absent only on a space's first search, and seeding
 // it on every search was a round trip spent under the pool's lock for nothing.
 func lockSearchFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, base net.IP) (net.IP, error) {
-	read, err := scanSearchFloor(tx.QueryRow(ctx, lockSearchFloorSQL, poolKey, scopeDigest), poolKey)
+	read, err := scanAddress(tx.QueryRow(ctx, lockSearchFloorSQL, poolKey, scopeDigest), floorLabel, poolKey)
 	if err != nil {
 		return nil, err
 	}
@@ -200,9 +215,9 @@ func lockSearchFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string
 //
 // Seeding needs no lock of its own: every writer of a pool's floors holds the
 // pool's lock, which this transaction does, so nothing can seed it in between.
-func seededSearchFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, base net.IP, read floorRead) (net.IP, error) {
+func seededSearchFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest string, base net.IP, read addressRead) (net.IP, error) {
 	if read.found {
-		return read.floor, nil
+		return read.addr, nil
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO ipam_pool_search_floor (pool_key, scope_digest, floor)
@@ -211,13 +226,13 @@ func seededSearchFloor(ctx context.Context, tx pgx.Tx, poolKey, scopeDigest stri
 		poolKey, scopeDigest, base.String()); err != nil {
 		return nil, fmt.Errorf("seed search floor for %q: %w", poolKey, err)
 	}
-	read, err := scanSearchFloor(tx.QueryRow(ctx, lockSearchFloorSQL, poolKey, scopeDigest), poolKey)
+	read, err := scanAddress(tx.QueryRow(ctx, lockSearchFloorSQL, poolKey, scopeDigest), floorLabel, poolKey)
 	if err != nil {
 		return nil, err
 	}
 	// Not found only if the pool row vanished under us and the FK cascaded
 	// the floor away. Searching from the base is correct.
-	return read.floor, nil
+	return read.addr, nil
 }
 
 // readSearchFloor returns the floor without locking it, for tests and
